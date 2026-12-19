@@ -3,7 +3,7 @@ os.environ["GRPC_DNS_RESOLVER"] = "native"
 
 from datetime import timedelta
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -31,16 +31,16 @@ class Settings(BaseSettings):
     PORT: int = 8000
     ENABLE_TRACING: bool = True
     ENABLE_DEBUG_API: bool = True
+    ENABLE_STARTUP_WARMUP: bool = False
     TOKENIZERS_PARALLELISM: bool = False
 
     # ── Volume & Directory Paths ──────────────────────────────────────────────
-    # Supports Railway volume mount (/data) when deployed
-    DATA_VOLUME_DIR: str = "/data"
-    HF_HOME: str = "/data/cache/huggingface"
-    TRANSFORMERS_CACHE: str = "/data/cache/transformers"
-    TRACE_DIR: str = "/data/traces"
-    MODEL_DIR: str = "/data/models"
-    FAISS_DIR: str = "/data/faiss"
+    DATA_VOLUME_DIR: str = "/tmp/hallucisense"
+    HF_HOME: str = "/app/.cache/huggingface"
+    TRANSFORMERS_CACHE: str = "/app/.cache/huggingface"
+    TRACE_DIR: str = "/tmp/hallucisense/traces"
+    MODEL_DIR: str = "/tmp/hallucisense/models"
+    FAISS_DIR: str = "/tmp/hallucisense/faiss"
 
     # ── Memory & Concurrency Guard Settings ──────────────────────────────────
     HALLUCISENSE_MEMORY_LIMIT_MB: int = 2048
@@ -54,7 +54,8 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
     # ── CORS ──────────────────────────────────────────────────────────────────
-    CORS_ORIGINS: str = "*"
+    ALLOWED_ORIGINS: Optional[str] = None
+    CORS_ORIGINS: str = "http://localhost:3000"
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
@@ -62,17 +63,27 @@ class Settings(BaseSettings):
         return v
 
     def get_cors_origins(self) -> List[str]:
-        if self.CORS_ORIGINS == "*":
+        raw = self.ALLOWED_ORIGINS if self.ALLOWED_ORIGINS is not None else self.CORS_ORIGINS
+        if not raw or not raw.strip():
+            return ["http://localhost:3000"]
+        if raw.strip() == "*":
             return ["*"]
-        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        return [o.strip() for o in raw.split(",") if o.strip()]
 
     # ── Database ──────────────────────────────────────────────────────────────
-    DATABASE_URL: str = (
-        "postgresql+asyncpg://hallucisense:hallucisense@localhost:5432/hallucisense_db"
-    )
-    DATABASE_URL_SYNC: str = (
-        "postgresql+psycopg2://hallucisense:hallucisense@localhost:5432/hallucisense_db"
-    )
+    DATABASE_URL: str = "sqlite+aiosqlite:///./hallucisense.db"
+    DATABASE_URL_SYNC: str = "sqlite:///./hallucisense.db"
+
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def normalize_async_db_url(cls, v: str) -> str:
+        if not v:
+            return "sqlite+aiosqlite:///./hallucisense.db"
+        if v.startswith("postgres://"):
+            return v.replace("postgres://", "postgresql+asyncpg://", 1)
+        if v.startswith("postgresql://") and "+asyncpg" not in v:
+            return v.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return v
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 20
     DB_POOL_TIMEOUT: int = 30

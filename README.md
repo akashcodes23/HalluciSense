@@ -1,3 +1,13 @@
+---
+title: HalluciSense
+emoji: 🛡️
+colorFrom: indigo
+colorTo: green
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # HalluciSense
 
 **An availability-aware multi-signal framework for detecting, calibrating, abstaining on, and correcting LLM hallucinations.**
@@ -274,3 +284,9 @@ HalluciSense/
 ## License
 
 This project is open-source software licensed under the [MIT License](LICENSE).
+
+---
+
+## Render Free-Tier Keep-Alive
+
+Render free-tier web services spin down after 15 minutes of inactivity. To prevent cold starts, configure an external monitor (e.g., UptimeRobot) to ping `GET /health` every **10 minutes**.

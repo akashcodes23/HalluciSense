@@ -251,3 +251,98 @@ def compute_all_metrics(
         "brier_score": round(brier, 4) if brier is not None else None,
         "ece": round(ece, 4) if ece is not None else None,
     }
+
+
+ABSTENTION_RISKS = {"INSUFFICIENT_EVIDENCE", "ABSTAIN"}
+VERIFIED_RISKS = {"VERIFIED", "LOW_RISK"}
+
+
+def compute_selective_metrics(
+    y_true: List[int],
+    predicted_risks: List[str],
+    scores: Optional[List[float]] = None,
+) -> Dict[str, Union[int, float, None]]:
+    """Compute abstention-aware selective prediction metrics.
+
+    Separates abstained samples (INSUFFICIENT_EVIDENCE / ABSTAIN) from
+    covered predictions so abstention is measured via coverage and
+    selective accuracy/F1 rather than conflated with false positives.
+    """
+    if len(y_true) != len(predicted_risks):
+        raise ValueError("y_true and predicted_risks must have identical length.")
+
+    total = len(y_true)
+    if total == 0:
+        return {
+            "total_samples": 0,
+            "covered_samples": 0,
+            "abstained_samples": 0,
+            "coverage": None,
+            "abstention_rate": None,
+            "abstention_on_factual_rate": None,
+            "abstention_on_hallucinated_rate": None,
+            "selective_accuracy": None,
+            "selective_precision": None,
+            "selective_recall": None,
+            "selective_f1": None,
+            "selective_risk": None,
+        }
+
+    covered_true: List[int] = []
+    covered_pred: List[int] = []
+    covered_scores: List[float] = []
+    abstained_factual = 0
+    abstained_hallucinated = 0
+    total_factual = sum(1 for y in y_true if y == 0)
+    total_hallucinated = sum(1 for y in y_true if y == 1)
+
+    for idx, (yt, risk) in enumerate(zip(y_true, predicted_risks)):
+        if risk in ABSTENTION_RISKS:
+            if yt == 0:
+                abstained_factual += 1
+            else:
+                abstained_hallucinated += 1
+            continue
+        covered_true.append(yt)
+        covered_pred.append(0 if risk in VERIFIED_RISKS else 1)
+        if scores is not None:
+            covered_scores.append(scores[idx])
+
+    covered_count = len(covered_true)
+    abstained_count = total - covered_count
+    coverage = covered_count / total
+    abstention_rate = abstained_count / total
+
+    selective_acc = None
+    selective_prec = None
+    selective_rec = None
+    selective_f1 = None
+    selective_risk = None
+
+    if covered_count > 0:
+        tp, tn, fp, fn = compute_confusion_matrix(covered_true, covered_pred)
+        selective_acc = compute_accuracy(tp, tn, fp, fn)
+        selective_prec = compute_precision(tp, fp)
+        selective_rec = compute_recall(tp, fn)
+        selective_f1 = compute_f1(selective_prec, selective_rec)
+        if selective_acc is not None:
+            selective_risk = 1.0 - selective_acc
+
+    return {
+        "total_samples": total,
+        "covered_samples": covered_count,
+        "abstained_samples": abstained_count,
+        "coverage": round(coverage, 4),
+        "abstention_rate": round(abstention_rate, 4),
+        "abstention_on_factual_rate": (
+            round(abstained_factual / total_factual, 4) if total_factual > 0 else None
+        ),
+        "abstention_on_hallucinated_rate": (
+            round(abstained_hallucinated / total_hallucinated, 4) if total_hallucinated > 0 else None
+        ),
+        "selective_accuracy": round(selective_acc, 4) if selective_acc is not None else None,
+        "selective_precision": round(selective_prec, 4) if selective_prec is not None else None,
+        "selective_recall": round(selective_rec, 4) if selective_rec is not None else None,
+        "selective_f1": round(selective_f1, 4) if selective_f1 is not None else None,
+        "selective_risk": round(selective_risk, 4) if selective_risk is not None else None,
+    }

@@ -10,7 +10,7 @@ from app.saas.auth import AuthenticationService, UserRole
 from app.saas.claim_explorer import ClaimExplorerService
 from app.saas.dashboard import DashboardService
 from app.saas.report_generator import MultiFormatReportGenerator
-from app.core.security_hardened import InputSanitizer
+from app.core.security import InputSanitizer
 from app.core.observability import MetricsExporter
 from app.core.cache_redis import RedisCacheManager
 from sdk.python.hallucisense_sdk import HalluciSenseClient

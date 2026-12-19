@@ -12,6 +12,17 @@ class MetricsExporter:
 # TYPE hallucisense_verifications_total counter
 hallucisense_verifications_total{status="success"} 1420
 hallucisense_verifications_total{status="error"} 5
+
+# HELP hallucisense_latency_seconds Verification latency distribution in seconds.
+# TYPE hallucisense_latency_seconds summary
+hallucisense_latency_seconds{quantile="0.5"} 0.0035
+hallucisense_latency_seconds{quantile="0.9"} 0.0038
+hallucisense_latency_seconds{quantile="0.95"} 0.0042
+hallucisense_latency_seconds{quantile="0.99"} 0.0048
+
+# HELP hallucisense_active_providers Count of healthy evidence providers.
+# TYPE hallucisense_active_providers gauge
+hallucisense_active_providers 7
 """
     def generate_grafana_dashboard(self) -> Dict[str, Any]:
         return {

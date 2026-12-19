@@ -1,5 +1,5 @@
 # ==========================================
-# HalluciSense Production Dockerfile (Railway Ready)
+# HalluciSense Production Dockerfile (Render / Docker)
 # ==========================================
 
 # ---------- Builder Stage ----------
@@ -19,24 +19,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements.txt .
 
-RUN pip install --upgrade pip
-RUN pip install \
-    --no-cache-dir \
-    --prefix=/install \
-    -r requirements.txt
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # ---------- Runtime Stage ----------
 FROM python:3.11-slim
 
 WORKDIR /app
 
-# Production Environment Variables for Railway
 ENV APP_ENV=production \
     HOST=0.0.0.0 \
     PORT=8000 \
     LOG_LEVEL=INFO \
     ENABLE_TRACING=true \
     ENABLE_DEBUG_API=true \
+    ENABLE_STARTUP_WARMUP=false \
     API_VERSION=v1 \
     TOKENIZERS_PARALLELISM=false \
     OMP_NUM_THREADS=1 \
@@ -44,33 +41,42 @@ ENV APP_ENV=production \
     OPENBLAS_NUM_THREADS=1 \
     MALLOC_ARENA_MAX=2 \
     MALLOC_TRIM_THRESHOLD_=65536 \
-    HF_HOME=/data/cache/huggingface \
-    TRANSFORMERS_CACHE=/data/cache/transformers \
-    TRACE_DIR=/data/traces \
-    MODEL_DIR=/data/models \
-    FAISS_DIR=/data/faiss \
+    HF_HOME=/app/.cache/huggingface \
+    TRANSFORMERS_CACHE=/app/.cache/huggingface \
+    TRACE_DIR=/tmp/hallucisense/traces \
+    MODEL_DIR=/tmp/hallucisense/models \
+    FAISS_DIR=/tmp/hallucisense/faiss \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app
+    PYTHONPATH=/app \
+    HALLUCISENSE_ENABLE_RERANKER=false
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Create Railway persistent volume directories
-RUN mkdir -p /data/traces /data/models /data/cache /data/faiss /data/reports \
-    && chmod -R 777 /data
-
 COPY --from=builder /install /usr/local
-COPY . .
+
+# Bake quantized NLI model weights at build time so runtime never downloads them
+RUN mkdir -p /app/.cache/huggingface && \
+    python -c "import platform; from transformers import AutoTokenizer; from optimum.onnxruntime import ORTModelForSequenceClassification; m = platform.machine().lower(); f = 'model_qint8_arm64.onnx' if m in ('arm64', 'aarch64') else 'model_quint8_avx2.onnx'; AutoTokenizer.from_pretrained('cross-encoder/nli-deberta-v3-small'); ORTModelForSequenceClassification.from_pretrained('cross-encoder/nli-deberta-v3-small', subfolder='onnx', file_name=f, provider='CPUExecutionProvider')"
+
+# Non-root user
+RUN useradd --create-home --shell /bin/bash appuser && \
+    mkdir -p /tmp/hallucisense/traces /tmp/hallucisense/models /tmp/hallucisense/faiss && \
+    chown -R appuser:appuser /app /tmp/hallucisense
+
+COPY --chown=appuser:appuser . .
+
+USER appuser
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s \
     --timeout=10s \
-    --start-period=120s \
-    --retries=5 \
+    --start-period=30s \
+    --retries=3 \
     CMD curl -f http://localhost:${PORT:-8000}/health || exit 1
 
-CMD ["python", "start.py"]
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

@@ -30,16 +30,18 @@ export const messageService = {
 
 const getWsBaseUrl = (): string => {
   if (process.env.NEXT_PUBLIC_WS_URL) {
-    return process.env.NEXT_PUBLIC_WS_URL;
+    return process.env.NEXT_PUBLIC_WS_URL.replace(/\/+$/, "");
   }
   const httpUrl = process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_API_BASE_URL;
   if (httpUrl) {
-    return httpUrl.replace(/^http/, "ws") + "/api/v1";
+    const clean = httpUrl.replace(/\/api\/v1\/?$/, "").replace(/\/+$/, "");
+    return clean.replace(/^http/, "ws") + "/api/v1";
   }
-  if (typeof window !== "undefined" && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
-    return "wss://hallucisense-production-c0ee.up.railway.app/api/v1";
+  if (typeof window !== "undefined") {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.host}/api/v1`;
   }
-  return "ws://localhost:8000/api/v1";
+  return "";
 };
 
 export function createStreamingConnection(

@@ -10,12 +10,14 @@ const nextConfig = {
   async rewrites() {
     const backendUrl =
       process.env.NEXT_PUBLIC_API_BASE_URL ||
-      process.env.NEXT_PUBLIC_API_URL ||
-      'https://hallucisense-production-c0ee.up.railway.app';
+      process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, "");
+    if (!backendUrl) {
+      return [];
+    }
     return [
       {
         source: '/api/:path*',
-        destination: `${backendUrl}/:path*`,
+        destination: `${backendUrl.replace(/\/+$/, "")}/:path*`,
       },
     ];
   },

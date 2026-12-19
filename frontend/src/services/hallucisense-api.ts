@@ -25,26 +25,17 @@ import type {
 const getBaseUrl = (): string => {
   if (typeof window !== "undefined") {
     const savedUrl = localStorage.getItem("hallucisense_api_url");
-    if (savedUrl) {
-      return savedUrl;
+    if (savedUrl && !savedUrl.includes("railway.app")) {
+      return savedUrl.replace(/\/+$/, "");
     }
   }
   if (process.env.NEXT_PUBLIC_API_BASE_URL) {
-    return process.env.NEXT_PUBLIC_API_BASE_URL;
+    return process.env.NEXT_PUBLIC_API_BASE_URL.replace(/\/+$/, "");
   }
   if (process.env.NEXT_PUBLIC_API_URL) {
-    return process.env.NEXT_PUBLIC_API_URL;
+    return process.env.NEXT_PUBLIC_API_URL.replace(/\/api\/v1\/?$/, "").replace(/\/+$/, "");
   }
-  if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_APP_ENV === "production") {
-    return "https://hallucisense-production-c0ee.up.railway.app";
-  }
-  if (typeof window !== "undefined") {
-    const host = window.location.hostname;
-    if (host !== "localhost" && host !== "127.0.0.1") {
-      return "https://hallucisense-production-c0ee.up.railway.app";
-    }
-  }
-  return "http://localhost:8000";
+  return "";
 };
 
 async function request<T>(

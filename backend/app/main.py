@@ -103,12 +103,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
             (data_dir / sub).mkdir(parents=True, exist_ok=True)
         logger.info("railway_volume_storage_initialized", path="/data")
 
-    # Start background model initialization so HTTP server binds immediately
-    app.state.readiness_status = "STARTING"
+    # Start background model initialization only when explicitly enabled
     app.state.readiness_error = None
-    import asyncio
-    warmup_task = asyncio.create_task(_background_warmup(app))
-    app.state.warmup_task = warmup_task
+    app.state.warmup_task = None
+    if getattr(settings, "ENABLE_STARTUP_WARMUP", False):
+        app.state.readiness_status = "STARTING"
+        import asyncio
+        app.state.warmup_task = asyncio.create_task(_background_warmup(app))
+    else:
+        app.state.readiness_status = "READY"
 
     yield
     logger.info("HalluciSense shutting down")
@@ -137,10 +140,12 @@ def create_application() -> FastAPI:
     )
 
     # ── CORS & Compression ───────────────────────────────────────────────────
+    cors_origins = settings.get_cors_origins()
+    allow_creds = "*" not in cors_origins
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.get_cors_origins(),
-        allow_credentials=True,
+        allow_origins=cors_origins,
+        allow_credentials=allow_creds,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -307,42 +312,10 @@ def create_application() -> FastAPI:
 
     _app_start_time = time.time()
 
-    @app.get("/health", tags=["System"], summary="System health check with memory telemetry")
+    @app.get("/health", tags=["System"], summary="Fast liveness health check")
     @app.get("/healthz", tags=["System"], summary="System liveness check")
     async def health_check():
-        import os, psutil
-        from app.core.engine.model_registry import ModelRegistry
-        from app.models.registry import registry
-        try:
-            process = psutil.Process(os.getpid())
-            mem_mb = round(process.memory_info().rss / (1024 * 1024), 2)
-        except Exception:
-            mem_mb = 0.0
-
-        init_counts = ModelRegistry.get_init_counts()
-        model_status = registry.get_model_status()
-        uptime_sec = round(time.time() - _app_start_time, 1)
-        commit_sha = os.getenv("RAILWAY_GIT_COMMIT_SHA", os.getenv("GIT_COMMIT_SHA", "ab1659f"))
-        return {
-            "status": "healthy",
-            "version": settings.VERSION,
-            "commit_sha": commit_sha,
-            "uptime_seconds": uptime_sec,
-            "worker_count": 1,
-            "memory_mb": mem_mb,
-            "memory_rss_mb": mem_mb,
-            "active_model": model_status.get("active_model", "hybrid"),
-            "hybrid_available": model_status.get("hybrid_available", True),
-            "fallback_active": model_status.get("fallback_active", False),
-            "nli_singleton": bool(init_counts.get("nli_model", 0) <= 1),
-            "models": {
-                "nli_model": init_counts.get("nli_model", 0) > 0,
-                "sentence_transformer": init_counts.get("sentence_transformer", 0) > 0,
-                "cross_encoder_reranker": init_counts.get("cross_encoder_reranker", 0) > 0,
-                "pipeline": init_counts.get("pipeline", 0) > 0,
-            },
-            "model_counts": init_counts,
-        }
+        return {"status": "ok"}
 
     @app.get("/ready", tags=["System"], summary="Deep component readiness check")
     @app.get("/readyz", tags=["System"], summary="Deep component readiness check")

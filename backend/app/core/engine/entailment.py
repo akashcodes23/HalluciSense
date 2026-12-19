@@ -12,7 +12,6 @@ import time
 import threading
 from collections import OrderedDict
 from typing import Dict, List
-import torch
 import structlog
 
 from app.core.engine.model_registry import ModelRegistry
@@ -24,6 +23,7 @@ class EvidenceEntailmentEngine:
     """NLI-based factual verification with bounded-memory quantized ONNX inference."""
 
     def __init__(self, model_name: str = "cross-encoder/nli-deberta-v3-small"):
+        import torch
         self.model_name = model_name
         self.device = torch.device("cpu")
         self.tokenizer, self.model = ModelRegistry.get_nli_model(model_name)
@@ -138,6 +138,7 @@ class EvidenceEntailmentEngine:
                     max_length=256,
                     return_tensors="pt",
                 )
+                import torch
                 with torch.inference_mode():
                     # Optimum's ORT sequence-classification wrapper returns the
                     # same logits interface as Transformers while executing the
