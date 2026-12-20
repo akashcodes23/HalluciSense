@@ -12,6 +12,7 @@ import time
 import threading
 from collections import OrderedDict
 from typing import Dict, List
+import numpy as np
 import structlog
 
 from app.core.engine.model_registry import ModelRegistry
@@ -23,9 +24,8 @@ class EvidenceEntailmentEngine:
     """NLI-based factual verification with bounded-memory quantized ONNX inference."""
 
     def __init__(self, model_name: str = "cross-encoder/nli-deberta-v3-small"):
-        import torch
         self.model_name = model_name
-        self.device = torch.device("cpu")
+        self.device = "cpu"
         self.tokenizer, self.model = ModelRegistry.get_nli_model(model_name)
 
         # Dynamic label mapping resolution from model configuration
@@ -136,18 +136,16 @@ class EvidenceEntailmentEngine:
                     padding=True,
                     truncation=True,
                     max_length=256,
-                    return_tensors="pt",
+                    return_tensors="np",
                 )
-                import torch
-                with torch.inference_mode():
-                    # Optimum's ORT sequence-classification wrapper returns the
-                    # same logits interface as Transformers while executing the
-                    # quantized graph in ONNX Runtime on CPU.
-                    logits = self.model(**inputs).logits
-                    if not isinstance(logits, torch.Tensor):
-                        logits = torch.as_tensor(logits)
-                    probs = torch.softmax(logits, dim=-1).cpu().numpy()
-                del inputs, logits
+                # Optimum's ORT sequence-classification wrapper accepts NumPy inputs
+                # and executes the quantized graph on ONNX Runtime CPU without torch.
+                logits = self.model(**inputs).logits
+                logits_np = np.asarray(logits, dtype=np.float32)
+                shifted = logits_np - np.max(logits_np, axis=-1, keepdims=True)
+                exps = np.exp(shifted)
+                probs = exps / np.sum(exps, axis=-1, keepdims=True)
+                del inputs, logits, logits_np, shifted, exps
                 num_batches += 1
 
                 for offset, orig_idx in enumerate(uncached_indices[start:start + len(chunk)]):

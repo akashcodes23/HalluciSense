@@ -20,7 +20,7 @@ def test_p2_static_factual_claim_with_evidence(p2_engine):
             is_supporting=True,
         )
     ]
-    res = p2_engine.analyze(tokens=tokens, probabilities=None, evidence_items=evidence)
+    res = p2_engine.analyze(tokens=tokens, probabilities=None, evidence_items=evidence, allow_proxy=True)
     assert res.available is True
     assert res.status == "EXECUTED"
     assert res.mode == "STATIC_VERIFICATION_CONFIDENCE"
@@ -32,7 +32,7 @@ def test_p2_static_factual_claim_with_evidence(p2_engine):
 def test_p2_static_unsupported_claim(p2_engine):
     """P2 indicates uncertainty when evidence is missing."""
     tokens = ["Unicorns", "graze", "on", "Mars."]
-    res = p2_engine.analyze(tokens=tokens, probabilities=None, evidence_items=[])
+    res = p2_engine.analyze(tokens=tokens, probabilities=None, evidence_items=[], allow_proxy=True)
     assert res.available is True
     assert res.status == "EXECUTED"
     assert res.mode == "STATIC_VERIFICATION_CONFIDENCE"

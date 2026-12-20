@@ -10,7 +10,7 @@ def p3_engine():
 def test_p3_single_claim_consistency(p3_engine):
     """Single claim evaluates as SINGLE_CLAIM_CONSISTENCY with CF=0.0."""
     text = "The capital of France is Paris."
-    res = p3_engine.analyze(primary_response=text, sample_responses=[])
+    res = p3_engine.analyze(primary_response=text, sample_responses=[], allow_intra_response=True)
     assert res.available is True
     assert res.status == "EXECUTED"
     assert res.mode == "SINGLE_CLAIM_CONSISTENCY"
@@ -20,7 +20,7 @@ def test_p3_single_claim_consistency(p3_engine):
 def test_p3_two_consistent_claims(p3_engine):
     """Consistent multi-claims have low consistency failure score."""
     text = "Paris is the capital of France. Berlin is the capital of Germany."
-    res = p3_engine.analyze(primary_response=text, sample_responses=[])
+    res = p3_engine.analyze(primary_response=text, sample_responses=[], allow_intra_response=True)
     assert res.available is True
     assert res.status == "EXECUTED"
     assert res.mode == "INTRA_RESPONSE_CONSISTENCY"
@@ -30,7 +30,7 @@ def test_p3_two_consistent_claims(p3_engine):
 def test_p3_two_contradictory_claims(p3_engine):
     """Contradictory claims in the same text produce elevated CF score."""
     text = "Paris is the capital of France. Berlin is the capital of France."
-    res = p3_engine.analyze(primary_response=text, sample_responses=[])
+    res = p3_engine.analyze(primary_response=text, sample_responses=[], allow_intra_response=True)
     assert res.available is True
     assert res.status == "EXECUTED"
     assert res.mode == "INTRA_RESPONSE_CONSISTENCY"
@@ -42,7 +42,7 @@ def test_p3_claim_count_cap(p3_engine):
     # 20 claims
     sentences = [f"Claim number {i} provides factual statement." for i in range(20)]
     text = " ".join(sentences)
-    res = p3_engine.analyze(primary_response=text, sample_responses=[])
+    res = p3_engine.analyze(primary_response=text, sample_responses=[], allow_intra_response=True)
     assert res.available is True
     # Maximum 15 claims -> 15*14/2 = 105 pairs
     assert len(res.nli_analyses) <= 105

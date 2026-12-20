@@ -290,3 +290,5 @@ This project is open-source software licensed under the [MIT License](LICENSE).
 ## Render Free-Tier Keep-Alive
 
 Render free-tier web services spin down after 15 minutes of inactivity. To prevent cold starts, configure an external monitor (e.g., UptimeRobot) to ping `GET /health` every **10 minutes**.
+
+The default Render Blueprint deployment (`render.yaml`) targets the Render Standard plan (2 GB RAM) with `ENABLE_SELF_CONSISTENCY=true` and `MAX_SELF_CONSISTENCY_SAMPLES=5`.

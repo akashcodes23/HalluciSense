@@ -4,14 +4,17 @@ os.environ["GRPC_DNS_RESOLVER"] = "native"
 from datetime import timedelta
 from pathlib import Path
 from typing import List, Optional
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+_DEV_SECRET_PLACEHOLDER = "dev-secret-key-change-in-production-must-be-32-chars"
 
 
 class Settings(BaseSettings):
     """
     Centralised application configuration loaded from environment variables.
-    Supports Railway deployment environment variables and volume paths (/data).
+    Supports Render deployment environment variables and local development.
     """
 
     model_config = SettingsConfigDict(
@@ -48,10 +51,29 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_ANALYSES: int = 2
 
     # ── Security ──────────────────────────────────────────────────────────────
-    SECRET_KEY: str = "dev-secret-key-change-in-production-must-be-32-chars"
+    SECRET_KEY: str = _DEV_SECRET_PLACEHOLDER
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 120
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+
+    @model_validator(mode="after")
+    def validate_production_config(self) -> "Settings":
+        env_val = (os.getenv("ENVIRONMENT") or self.APP_ENV or "").lower()
+        if env_val == "production":
+            if (
+                not self.SECRET_KEY
+                or self.SECRET_KEY == _DEV_SECRET_PLACEHOLDER
+                or len(self.SECRET_KEY) < 32
+            ):
+                raise ValueError(
+                    "SECRET_KEY must be set to a strong non-default secret (>=32 chars) in production."
+                )
+            if self.DATABASE_URL.startswith("sqlite") and not self.ALLOW_SQLITE_IN_PRODUCTION:
+                raise ValueError(
+                    "DATABASE_URL must point to PostgreSQL in production (ephemeral SQLite is disallowed "
+                    "unless ALLOW_SQLITE_IN_PRODUCTION=true is explicitly set)."
+                )
+        return self
 
     # ── CORS ──────────────────────────────────────────────────────────────────
     ALLOWED_ORIGINS: Optional[str] = None
@@ -73,6 +95,7 @@ class Settings(BaseSettings):
     # ── Database ──────────────────────────────────────────────────────────────
     DATABASE_URL: str = "sqlite+aiosqlite:///./hallucisense.db"
     DATABASE_URL_SYNC: str = "sqlite:///./hallucisense.db"
+    ALLOW_SQLITE_IN_PRODUCTION: bool = False
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

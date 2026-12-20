@@ -96,10 +96,17 @@ def verify_text(request: VerifyRequest):
         ))
 
     # Run verification pipeline
-    report = pipeline.analyze_response(
-        full_text=text,
-        evidence_items=evidence_items
-    )
+    try:
+        report = pipeline.analyze_response(
+            full_text=text,
+            evidence_items=evidence_items
+        )
+    finally:
+        try:
+            from app.core.engine.memory_utils import trim_process_memory
+            trim_process_memory()
+        except Exception:
+            pass
 
     end_time = time.perf_counter()
     processing_time_ms = (end_time - start_time) * 1000

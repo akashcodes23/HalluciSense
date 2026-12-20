@@ -95,17 +95,20 @@ class ModelRegistry:
             with cls._lock:
                 if cls._nli_model is None or cls._nli_tokenizer is None:
                     import os
+                    import sys
                     os.environ["USE_TF"] = "0"
                     os.environ["USE_TORCH"] = "1"
-                    import torch
                     from transformers import AutoTokenizer
                     from optimum.onnxruntime import ORTModelForSequenceClassification
 
-                    torch.set_num_threads(1)
-                    try:
-                        torch.set_num_interop_threads(1)
-                    except RuntimeError:
-                        pass
+                    # Only configure PyTorch threads if torch was already imported elsewhere
+                    if "torch" in sys.modules:
+                        torch_mod = sys.modules["torch"]
+                        torch_mod.set_num_threads(1)
+                        try:
+                            torch_mod.set_num_interop_threads(1)
+                        except RuntimeError:
+                            pass
 
                     artifact = cls._quantized_nli_file()
                     logger.info(

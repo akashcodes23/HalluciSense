@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import json
-import sklearn
 import joblib
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -186,6 +185,7 @@ class ModelRegistry:
                 self._active_model_name = "hybrid"
                 self._hybrid_available = True
                 self._fallback_active = False
+                import sklearn
                 logger.info(
                     "hybrid_model_loaded_successfully",
                     clf_size=clf_path.stat().st_size,
@@ -243,6 +243,7 @@ class ModelRegistry:
 
         hybrid_available = clf_path.exists() and scaler_path.exists()
 
+        import sklearn
         return {
             "resolved_results_directory": str(self.results_dir),
             "cwd": os.getcwd(),

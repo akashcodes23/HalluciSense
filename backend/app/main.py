@@ -86,22 +86,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         host=settings.HOST,
     )
     logger.info("[HalluciSense] application process started")
-    # Optimize PyTorch CPU threading for container resource efficiency
-    try:
-        import torch
-        torch.set_num_threads(1)
-        torch.set_num_interop_threads(1)
-        logger.info("pytorch_threads_configured", threads=torch.get_num_threads())
-    except Exception as e:
-        logger.warning("pytorch_thread_config_skipped", error=str(e))
+    # Optimize PyTorch CPU threading only if torch is already loaded (avoid eager ~200 MB import)
+    import sys
+    if "torch" in sys.modules:
+        try:
+            torch_mod = sys.modules["torch"]
+            torch_mod.set_num_threads(1)
+            torch_mod.set_num_interop_threads(1)
+            logger.info("pytorch_threads_configured", threads=torch_mod.get_num_threads())
+        except Exception as e:
+            logger.warning("pytorch_thread_config_skipped", error=str(e))
 
-    # Initialize Railway Volume Storage Directories (/data)
+    # Initialize optional persistent volume storage directories (/data) if mounted
     from pathlib import Path
     data_dir = Path("/data")
     if data_dir.exists():
         for sub in ["traces", "models", "cache", "faiss", "reports"]:
             (data_dir / sub).mkdir(parents=True, exist_ok=True)
-        logger.info("railway_volume_storage_initialized", path="/data")
+        logger.info("volume_storage_initialized", path="/data")
 
     # Start background model initialization only when explicitly enabled
     app.state.readiness_error = None
@@ -132,7 +134,7 @@ def create_application() -> FastAPI:
             "HalluciSense — A Confidence-Aware Hybrid Framework "
             "for Detecting and Quantifying Hallucinations in LLMs."
         ),
-        # ✅ FIXED: Docs at root so they work on Railway
+        # OpenAPI & Docs exposed at root paths
         openapi_url="/openapi.json",
         docs_url="/docs",
         redoc_url="/redoc",
