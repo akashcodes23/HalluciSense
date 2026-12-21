@@ -5,6 +5,7 @@ Business logic is delegated entirely to AuthService.
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
@@ -52,6 +53,11 @@ async def register(
     except ConflictError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=exc.message
+        )
+    except IntegrityError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"An account with email '{body.email}' already exists.",
         )
 
     return AuthResponse(
