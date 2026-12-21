@@ -206,7 +206,12 @@ class CorrectionRequest(BaseModel):
     query: Optional[str] = Field(None, description="User query or context prompt", example="What is the capital of Maharashtra?")
     response: str = Field(..., min_length=1, max_length=10000, description="Original response that was flagged for correction", example="Pune is the capital of Maharashtra.")
     trace_id: Optional[str] = Field(None, description="Original verification trace ID", example="TRACE_1559CBA5E9B8")
-    model_name: Optional[str] = Field("default", description="Model identifier")
+    model_name: Optional[str] = Field("default", description="Model identifier (metadata only; does not change numeric P2/P3 scores. Note /analyze defaults to 'GPT-4' while /correct defaults to 'default'.)")
+    sample_responses: Optional[List[str]] = Field(default=None, description="Optional alternate candidate generations for P3 consistency analysis")
+    logprobs: Optional[List[float]] = Field(default=None, description="Optional token generation probabilities from model provider")
+    logprobs_representation: Optional[str] = Field(default="auto", description="Representation of token scores: 'logprob' (natural log <= 0), 'probability' ([0, 1]), or 'auto'")
+    token_measurements: Optional[List[Dict[str, Any]]] = Field(default=None, description="Granular token generation measurements including logprobs, IDs, positions, and provider provenance")
+    generation_provenance: Optional[Dict[str, Any]] = Field(default=None, description="Metadata describing generation source, e.g. provider, model, pasted vs generated")
 
 
 class SupportingEvidenceItem(BaseModel):

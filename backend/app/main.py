@@ -210,6 +210,23 @@ def create_application() -> FastAPI:
                     )
         return await call_next(request)
 
+    @app.middleware("http")
+    async def require_json_content_type_middleware(request: Request, call_next):
+        if request.method in ("POST", "PUT", "PATCH"):
+            raw_ct = request.headers.get("content-type", "")
+            if raw_ct.strip():
+                media_type = raw_ct.split(";", 1)[0].strip().lower()
+                if media_type != "application/json" and not media_type.endswith("+json"):
+                    return JSONResponse(
+                        status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                        content={
+                            "status": "error",
+                            "error_code": "UNSUPPORTED_MEDIA_TYPE",
+                            "message": "Content-Type must be application/json.",
+                        },
+                    )
+        return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
@@ -274,7 +291,21 @@ def create_application() -> FastAPI:
                 "status": "error",
                 "error_code": "VALIDATION_ERROR",
                 "message": "Invalid request payload schema or missing required fields.",
-                "details": jsonable_encoder(exc.errors()),
+                "details": jsonable_encoder(
+                    exc.errors(),
+                    custom_encoder={bytes: lambda b: b.decode("utf-8", errors="replace")},
+                ),
+            },
+        )
+
+    @app.exception_handler(UnicodeDecodeError)
+    async def unicode_decode_exception_handler(request: Request, exc: UnicodeDecodeError):
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "status": "error",
+                "error_code": "INVALID_ENCODING",
+                "message": "Request body must be valid UTF-8.",
             },
         )
 

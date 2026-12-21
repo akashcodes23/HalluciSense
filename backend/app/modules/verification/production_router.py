@@ -85,7 +85,12 @@ def get_concurrency_semaphore() -> asyncio.Semaphore:
     response_model=AnalysisResponse,
     status_code=status.HTTP_200_OK,
     summary="Canonical production hallucination analysis",
-    description="Executes Pillar 1 Retrieval, Pillar 2 Confidence, Pillar 3 Consistency, Adaptive Fusion, Token Localization, and single-label failure classification.",
+    description=(
+        "Executes Pillar 1 Retrieval, Pillar 2 Confidence, Pillar 3 Consistency, "
+        "Adaptive Fusion, Token Localization, and single-label failure classification. "
+        "This endpoint does not return corrected_response; closed-loop correction and "
+        "re-verification are served by POST /api/v1/correct."
+    ),
 )
 async def analyze_response(payload: AnalysisRequest, request: Request, response: Response) -> AnalysisResponse:
     """Execute end-to-end HalluciSense verification pipeline with full tracing."""
@@ -111,11 +116,11 @@ async def analyze_response(payload: AnalysisRequest, request: Request, response:
         telemetry = get_memory_telemetry()
         current_rss = float(telemetry.get("rss_mb", 0.0))
         if current_rss > 800.0:
-            logger.error("OOM_RISK", rss_mb=current_rss, pid=os.getpid(), payload_len=len(payload.response_text or ""))
+            logger.error("OOM_RISK", rss_mb=current_rss, pid=os.getpid(), payload_len=len(payload.response or ""))
         elif current_rss > 700.0:
-            logger.warning("CRITICAL_MEMORY_PRESSURE", rss_mb=current_rss, pid=os.getpid(), payload_len=len(payload.response_text or ""))
+            logger.warning("CRITICAL_MEMORY_PRESSURE", rss_mb=current_rss, pid=os.getpid(), payload_len=len(payload.response or ""))
         elif current_rss > 600.0:
-            logger.info("WARNING_MEMORY_PRESSURE", rss_mb=current_rss, pid=os.getpid(), payload_len=len(payload.response_text or ""))
+            logger.info("WARNING_MEMORY_PRESSURE", rss_mb=current_rss, pid=os.getpid(), payload_len=len(payload.response or ""))
 
         if current_rss > 950.0:
             trim_process_memory()
@@ -829,6 +834,11 @@ async def correct_and_reverify_response(
             query=payload.query,
             response=payload.response,
             model_name=payload.model_name or "default",
+            sample_responses=payload.sample_responses,
+            logprobs=payload.logprobs,
+            logprobs_representation=payload.logprobs_representation,
+            token_measurements=payload.token_measurements,
+            generation_provenance=payload.generation_provenance,
         ),
         request,
         response,
