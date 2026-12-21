@@ -15,6 +15,7 @@ export default function ChatPage() {
   const chatId = params.id as string;
 
   const { accessToken } = useAuthStore();
+  const hasAccessToken = Boolean(accessToken);
   const {
     messages,
     setMessages,
@@ -40,6 +41,11 @@ export default function ChatPage() {
     setActiveChatId(chatId);
     loadedChatId.current = chatId;
     initialMsgFired.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId]);
+
+  useEffect(() => {
+    if (!hasAccessToken) return;
 
     let cancelled = false;
 
@@ -61,8 +67,9 @@ export default function ChatPage() {
     return () => {
       cancelled = true;
     };
+    // Depend on boolean presence so a token refresh does not reload history and overwrite in-flight messages.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatId]);
+  }, [chatId, hasAccessToken]);
 
   // ─── Auto-poll processing messages until verification completes ──────────
   useEffect(() => {

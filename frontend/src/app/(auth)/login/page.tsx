@@ -10,6 +10,7 @@ import {
   ArrowLeft, Eye, EyeOff, ShieldCheck, Activity, Zap
 } from 'lucide-react';
 import { authService } from '../../../services/authService';
+import { extractAuthErrorMessage } from '../../../services/api-auth-helpers';
 import { useAuthStore } from '../../../stores/authStore';
 
 /* ─── Inline SVGs ────────────────────────────────────────────────────────── */
@@ -180,9 +181,7 @@ export default function AuthPage() {
       toast.success('Welcome back!');
       router.push('/dashboard');
     } catch (err: any) {
-      const detail = err.response?.data?.detail;
-      const errMsg = typeof detail === 'string' ? detail : (Array.isArray(detail) ? detail[0]?.msg : 'Invalid credentials.');
-      toast.error(errMsg);
+      toast.error(extractAuthErrorMessage(err.response?.data, 'Invalid credentials.'));
     } finally { setLoading(false); }
   };
 
@@ -193,9 +192,7 @@ export default function AuthPage() {
       toast.success('Account created! Sign in to continue.');
       switchTo('login');
     } catch (err: any) {
-      const detail = err.response?.data?.detail;
-      const errMsg = typeof detail === 'string' ? detail : (Array.isArray(detail) ? detail[0]?.msg : 'Failed to create account.');
-      toast.error(errMsg);
+      toast.error(extractAuthErrorMessage(err.response?.data, 'Failed to create account.'));
     } finally { setLoading(false); }
   };
 
