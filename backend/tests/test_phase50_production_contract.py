@@ -21,6 +21,7 @@ def test_production_api_canonical_response_contract():
 
     p_status = data["pillar_status"]
     assert p_status.get("p1_status") == "EXECUTED"
-    assert p_status.get("p2_status") == "EXECUTED"
-    assert p_status.get("p3_status") == "EXECUTED"
-    assert p_status.get("is_full_analysis") is True
+    # Without supplied logprobs or alternate generations, P2 and P3 honestly report UNAVAILABLE.
+    assert p_status.get("p2_status") == "UNAVAILABLE"
+    assert p_status.get("p3_status") == "UNAVAILABLE"
+    assert p_status.get("is_full_analysis") is False

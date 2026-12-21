@@ -15,7 +15,12 @@ import time
 import pytest
 import requests
 
-TARGET_URL = os.getenv("TARGET_URL", "https://hallucisense-production.up.railway.app").rstrip("/")
+TARGET_URL = os.getenv("TARGET_URL", "").strip().rstrip("/")
+if not TARGET_URL and __name__ != "__main__":
+    pytest.skip(
+        "TARGET_URL is not set; skipping live production smoke tests.",
+        allow_module_level=True,
+    )
 
 
 def test_production_health():
