@@ -197,7 +197,10 @@ def health_check() -> Dict[str, Any]:
 
 @router.get("/debug/filesystem", response_model=Dict[str, Any], summary="Filesystem Diagnostic Audit")
 def filesystem_debug() -> Dict[str, Any]:
-    """Temporary diagnostic endpoint inspecting runtime directory layout, joblib files, and git SHA."""
+    """Diagnostic endpoint inspecting runtime directory layout, joblib files, and git SHA."""
+    from app.core.config import settings
+    if settings.is_production or not settings.ENABLE_DEBUG_API:
+        raise HTTPException(status_code=404, detail="Not found")
     import os
     import sklearn
     import joblib

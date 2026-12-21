@@ -1,14 +1,50 @@
+import logging
 import os
 os.environ["GRPC_DNS_RESOLVER"] = "native"
 
 from datetime import timedelta
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import urlsplit
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+logger = logging.getLogger(__name__)
 _DEV_SECRET_PLACEHOLDER = "dev-secret-key-change-in-production-must-be-32-chars"
+_DEV_DEFAULT_ORIGINS = ["http://localhost:3000"]
+
+
+def _normalize_and_validate_origin(origin: str) -> Optional[str]:
+    """Normalize and validate an HTTP/HTTPS CORS origin (scheme://host[:port])."""
+    cleaned = origin.strip().rstrip("/")
+    if not cleaned:
+        return None
+    if any(ch.isspace() for ch in cleaned):
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError:
+        return None
+
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None
+    if not parsed.netloc or not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.path or parsed.query or parsed.fragment:
+        return None
+
+    host = parsed.hostname.lower()
+    if "*" in host:
+        return None
+    if ":" in host:  # IPv6 literal
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port is not None else host
+    return f"{scheme}://{netloc}"
 
 
 class Settings(BaseSettings):
@@ -77,20 +113,45 @@ class Settings(BaseSettings):
 
     # ── CORS ──────────────────────────────────────────────────────────────────
     ALLOWED_ORIGINS: Optional[str] = None
-    CORS_ORIGINS: str = "http://localhost:3000"
+    CORS_ORIGINS: str = ""
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
-    def parse_cors_origins(cls, v: str) -> str:
-        return v
+    def parse_cors_origins(cls, v: Optional[str]) -> str:
+        return "" if v is None else v
 
     def get_cors_origins(self) -> List[str]:
-        raw = self.ALLOWED_ORIGINS if self.ALLOWED_ORIGINS is not None else self.CORS_ORIGINS
-        if not raw or not raw.strip():
-            return ["http://localhost:3000"]
+        if self.ALLOWED_ORIGINS is not None and self.ALLOWED_ORIGINS.strip():
+            raw = self.ALLOWED_ORIGINS
+        elif self.CORS_ORIGINS and self.CORS_ORIGINS.strip():
+            raw = self.CORS_ORIGINS
+        else:
+            return [] if self.is_production else list(_DEV_DEFAULT_ORIGINS)
+
         if raw.strip() == "*":
+            if self.is_production:
+                logger.warning("Wildcard CORS origin '*' rejected in production configuration.")
+                return []
             return ["*"]
-        return [o.strip() for o in raw.split(",") if o.strip()]
+
+        normalized: List[str] = []
+        seen = set()
+        for entry in raw.split(","):
+            candidate = entry.strip()
+            if not candidate:
+                continue
+            if candidate == "*":
+                logger.warning("Wildcard CORS origin entry ignored; explicit origins are required.")
+                continue
+            valid = _normalize_and_validate_origin(candidate)
+            if valid is None:
+                logger.warning("Invalid CORS origin entry ignored.")
+                continue
+            if valid not in seen:
+                seen.add(valid)
+                normalized.append(valid)
+
+        return normalized
 
     # ── Database ──────────────────────────────────────────────────────────────
     DATABASE_URL: str = "sqlite+aiosqlite:///./hallucisense.db"
@@ -103,9 +164,12 @@ class Settings(BaseSettings):
         if not v:
             return "sqlite+aiosqlite:///./hallucisense.db"
         if v.startswith("postgres://"):
-            return v.replace("postgres://", "postgresql+asyncpg://", 1)
-        if v.startswith("postgresql://") and "+asyncpg" not in v:
-            return v.replace("postgresql://", "postgresql+asyncpg://", 1)
+            v = v.replace("postgres://", "postgresql+asyncpg://", 1)
+        elif v.startswith("postgresql://") and "+asyncpg" not in v:
+            v = v.replace("postgresql://", "postgresql+asyncpg://", 1)
+        # asyncpg expects ssl= rather than psycopg's sslmode=
+        if "+asyncpg" in v and "sslmode=" in v:
+            v = v.replace("sslmode=", "ssl=")
         return v
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 20
@@ -152,7 +216,7 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.APP_ENV == "production"
+        return (os.getenv("ENVIRONMENT") or self.APP_ENV or "").lower() == "production"
 
     @property
     def access_token_delta(self) -> timedelta:

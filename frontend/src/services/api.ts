@@ -1,17 +1,8 @@
 import axios from 'axios';
 import { useAuthStore } from '../stores/authStore';
+import { resolveEnvApiV1Url } from './api-url.ts';
 
-const getApiUrl = (): string => {
-  if (process.env.NEXT_PUBLIC_API_URL) {
-    return process.env.NEXT_PUBLIC_API_URL.replace(/\/+$/, "");
-  }
-  if (process.env.NEXT_PUBLIC_API_BASE_URL) {
-    return `${process.env.NEXT_PUBLIC_API_BASE_URL.replace(/\/+$/, "")}/api/v1`;
-  }
-  return "/api/v1";
-};
-
-export const API_URL = getApiUrl();
+export const API_URL = resolveEnvApiV1Url();
 
 export const api = axios.create({
   baseURL: API_URL,

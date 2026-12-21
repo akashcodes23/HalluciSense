@@ -1,5 +1,6 @@
 import { api } from './api';
 import { Message } from '@/types/api';
+import { normalizeApiBaseUrl, resolveEnvApiBaseUrl } from './api-url';
 
 export type { Message };
 
@@ -32,10 +33,9 @@ const getWsBaseUrl = (): string => {
   if (process.env.NEXT_PUBLIC_WS_URL) {
     return process.env.NEXT_PUBLIC_WS_URL.replace(/\/+$/, "");
   }
-  const httpUrl = process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_API_BASE_URL;
-  if (httpUrl) {
-    const clean = httpUrl.replace(/\/api\/v1\/?$/, "").replace(/\/+$/, "");
-    return clean.replace(/^http/, "ws") + "/api/v1";
+  const httpBase = resolveEnvApiBaseUrl() || normalizeApiBaseUrl(process.env.NEXT_PUBLIC_API_URL);
+  if (httpBase) {
+    return httpBase.replace(/^http/, "ws") + "/api/v1";
   }
   if (typeof window !== "undefined") {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";

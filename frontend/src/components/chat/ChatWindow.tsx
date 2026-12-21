@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 
 import { Message } from '@/types/api';
 import { useChatStore } from '../../stores/chatStore';
+import { resolveEnvApiV1Url } from '@/services/api-url';
 
 interface ChatWindowProps {
   messages: Message[];
@@ -27,7 +28,7 @@ export function ChatWindow({ messages, onSendMessage, isLoading }: ChatWindowPro
   const handleExport = (format: 'json' | 'md') => {
     setExportOpen(false);
     const token = localStorage.getItem('halucisense_token'); // Or via store if accessible
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || (process.env.NEXT_PUBLIC_API_BASE_URL ? `${process.env.NEXT_PUBLIC_API_BASE_URL}/api/v1` : '/api/v1');
+    const apiUrl = resolveEnvApiV1Url();
     window.open(`${apiUrl}/export/chats/${chatId}?format=${format}&token=${token || ''}`, '_blank');
   };
 

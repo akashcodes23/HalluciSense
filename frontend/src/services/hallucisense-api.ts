@@ -21,21 +21,14 @@ import type {
   SentenceScore,
   EvidenceItem,
 } from "@/types/hallucisense";
+import { resolveClientApiBaseUrl } from "./api-url.ts";
 
 const getBaseUrl = (): string => {
-  if (typeof window !== "undefined") {
-    const savedUrl = localStorage.getItem("hallucisense_api_url");
-    if (savedUrl && !savedUrl.includes("railway.app")) {
-      return savedUrl.replace(/\/+$/, "");
-    }
-  }
-  if (process.env.NEXT_PUBLIC_API_BASE_URL) {
-    return process.env.NEXT_PUBLIC_API_BASE_URL.replace(/\/+$/, "");
-  }
-  if (process.env.NEXT_PUBLIC_API_URL) {
-    return process.env.NEXT_PUBLIC_API_URL.replace(/\/api\/v1\/?$/, "").replace(/\/+$/, "");
-  }
-  return "";
+  const storedUrl =
+    typeof window !== "undefined"
+      ? localStorage.getItem("hallucisense_api_url")
+      : null;
+  return resolveClientApiBaseUrl({ storedUrl });
 };
 
 async function request<T>(

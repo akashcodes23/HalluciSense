@@ -10,28 +10,36 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { MODEL_OPTIONS } from "@/lib/constants";
-import { getHealth } from "@/services/hallucisense-api";
 import { cn } from "@/lib/utils";
+import {
+  isStaleStoredApiUrl,
+  normalizeApiBaseUrl,
+  resolveEnvApiBaseUrl,
+  validatePingTargetUrl,
+} from "@/services/api-url";
+
+const ENV_DEFAULT_API_URL = resolveEnvApiBaseUrl();
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
-  const envDefaultUrl =
-    process.env.NEXT_PUBLIC_API_BASE_URL ||
-    process.env.NEXT_PUBLIC_API_URL ||
-    "";
-  const [apiUrl, setApiUrl] = useState(envDefaultUrl);
+  const [apiUrl, setApiUrl] = useState(ENV_DEFAULT_API_URL);
   const [defaultModel, setDefaultModel] = useState("GPT-4o");
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
       const savedUrl = localStorage.getItem("hallucisense_api_url");
-      if (savedUrl && !savedUrl.includes("railway.app")) {
-        setApiUrl(savedUrl);
+      const isProd = process.env.NODE_ENV === "production";
+      if (savedUrl && !isStaleStoredApiUrl(savedUrl, isProd)) {
+        const normalizedSaved = normalizeApiBaseUrl(savedUrl);
+        setApiUrl(normalizedSaved);
+        if (normalizedSaved !== savedUrl) {
+          localStorage.setItem("hallucisense_api_url", normalizedSaved);
+        }
       } else {
-        setApiUrl(envDefaultUrl);
-        if (envDefaultUrl) {
-          localStorage.setItem("hallucisense_api_url", envDefaultUrl);
+        setApiUrl(ENV_DEFAULT_API_URL);
+        if (ENV_DEFAULT_API_URL) {
+          localStorage.setItem("hallucisense_api_url", ENV_DEFAULT_API_URL);
         } else {
           localStorage.removeItem("hallucisense_api_url");
         }
@@ -49,8 +57,14 @@ export default function SettingsPage() {
   const [connResult, setConnResult] = useState<{ success: boolean; latencyMs?: number; msg?: string } | null>(null);
 
   const handleSave = () => {
+    const normalized = normalizeApiBaseUrl(apiUrl);
+    setApiUrl(normalized);
     if (typeof window !== "undefined") {
-      localStorage.setItem("hallucisense_api_url", apiUrl);
+      if (normalized) {
+        localStorage.setItem("hallucisense_api_url", normalized);
+      } else {
+        localStorage.removeItem("hallucisense_api_url");
+      }
       localStorage.setItem("hallucisense_default_model", defaultModel);
     }
     setSaved(true);
@@ -58,14 +72,18 @@ export default function SettingsPage() {
   };
 
   const handleReset = () => {
-    const defaultUrl = envDefaultUrl;
+    const defaultUrl = ENV_DEFAULT_API_URL;
     const defaultModelVal = "GPT-4o";
     setApiUrl(defaultUrl);
     setDefaultModel(defaultModelVal);
     setTheme("dark");
     setConnResult(null);
     if (typeof window !== "undefined") {
-      localStorage.setItem("hallucisense_api_url", defaultUrl);
+      if (defaultUrl) {
+        localStorage.setItem("hallucisense_api_url", defaultUrl);
+      } else {
+        localStorage.removeItem("hallucisense_api_url");
+      }
       localStorage.setItem("hallucisense_default_model", defaultModelVal);
     }
   };
@@ -73,21 +91,40 @@ export default function SettingsPage() {
   const handleTestConnection = async () => {
     setTesting(true);
     setConnResult(null);
+    const validation = validatePingTargetUrl(apiUrl);
+    if (!validation.ok) {
+      setConnResult({ success: false, msg: validation.error });
+      setTesting(false);
+      return;
+    }
+    const target = validation.target;
     const start = performance.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
     try {
-      const res = await getHealth();
+      const resp = await fetch(`${target}/health`, { signal: controller.signal });
       const latency = Math.round(performance.now() - start);
+      if (!resp.ok) {
+        setConnResult({ success: false, msg: `HTTP ${resp.status} from /health` });
+        return;
+      }
+      const res = (await resp.json()) as { status?: string };
       if (res.status === "ok" || res.status === "healthy") {
         setConnResult({ success: true, latencyMs: latency });
       } else {
         setConnResult({ success: false, msg: `Health status: ${res.status}` });
       }
     } catch (err: unknown) {
-      setConnResult({
-        success: false,
-        msg: err instanceof Error ? err.message : "Could not reach backend API endpoint",
-      });
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setConnResult({ success: false, msg: "Timed out after 15s (backend may be waking or offline)." });
+      } else {
+        setConnResult({
+          success: false,
+          msg: "Network/CORS error — confirm Render ALLOWED_ORIGINS includes this site's exact origin.",
+        });
+      }
     } finally {
+      clearTimeout(timer);
       setTesting(false);
     }
   };

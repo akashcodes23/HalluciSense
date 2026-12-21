@@ -7,6 +7,9 @@ services:
     dockerContext: backend
     dockerfilePath: backend/Dockerfile
     healthCheckPath: /healthz
+    # Manual deployment required while autoDeploy is false (or trigger via Render Deploy Hook).
+    # Updating render.yaml alone does NOT update an existing Render service's live env vars
+    # until Blueprint sync or manual dashboard update + redeploy.
     autoDeploy: false
     envVars:
       - key: APP_ENV

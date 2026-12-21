@@ -8,16 +8,21 @@ const nextConfig = {
     ],
   },
   async rewrites() {
-    const backendUrl =
+    const rawBackendUrl =
       process.env.NEXT_PUBLIC_API_BASE_URL ||
-      process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, "");
+      process.env.NEXT_PUBLIC_API_URL ||
+      "";
+    let backendUrl = rawBackendUrl.trim().replace(/\/+$/, "");
+    while (/\/api\/v1$/i.test(backendUrl)) {
+      backendUrl = backendUrl.slice(0, -"/api/v1".length).replace(/\/+$/, "");
+    }
     if (!backendUrl) {
       return [];
     }
     return [
       {
         source: '/api/:path*',
-        destination: `${backendUrl.replace(/\/+$/, "")}/:path*`,
+        destination: `${backendUrl}/api/:path*`,
       },
     ];
   },

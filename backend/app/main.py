@@ -126,6 +126,30 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
 # Application Factory
 # ---------------------------------------------------------------------------
 
+def _apply_cors_headers_if_allowed(
+    request: Request,
+    response: JSONResponse,
+    cors_origins: list[str],
+    allow_creds: bool,
+) -> None:
+    """Attach CORS headers on ServerErrorMiddleware responses (which bypass CORSMiddleware)."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return
+    if "*" in cors_origins and not settings.is_production:
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        return
+    if origin in cors_origins:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        if allow_creds:
+            response.headers["Access-Control-Allow-Credentials"] = "true"
+        existing_vary = response.headers.get("Vary", "")
+        vary_values = [v.strip() for v in existing_vary.split(",") if v.strip()]
+        if not any(v.lower() == "origin" for v in vary_values):
+            vary_values.append("Origin")
+            response.headers["Vary"] = ", ".join(vary_values)
+
+
 def create_application() -> FastAPI:
     app = FastAPI(
         title=settings.PROJECT_NAME,
@@ -141,16 +165,20 @@ def create_application() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # ── CORS & Compression ───────────────────────────────────────────────────
+    # ── CORS & Middleware Stack ──────────────────────────────────────────────
+    # Starlette executes middleware LIFO (last registered runs outermost).
+    # Desired outer -> inner order:
+    #   request_tracing -> security_headers -> CORSMiddleware -> rate_limit -> GZip -> ExceptionMiddleware -> routes
+    # Placing CORSMiddleware outside rate_limit ensures 429 responses carry CORS headers
+    # and OPTIONS preflights bypass rate limiting.
     cors_origins = settings.get_cors_origins()
+    if settings.is_production and not cors_origins:
+        logger.warning(
+            "cors_origins_empty_in_production",
+            hint="Set ALLOWED_ORIGINS to explicit HTTPS origin(s).",
+        )
     allow_creds = "*" not in cors_origins
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=cors_origins,
-        allow_credentials=allow_creds,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+
     app.add_middleware(GZipMiddleware, minimum_size=1000)
 
     # ── Rate Limiting Middleware ──────────────────────────────────────────────
@@ -160,8 +188,8 @@ def create_application() -> FastAPI:
     @app.middleware("http")
     async def rate_limit_middleware(request: Request, call_next):
         path = request.url.path
-        # Skip exempt paths
-        if any(path == ep for ep in EXEMPT_PATHS):
+        # Skip exempt paths and CORS preflights
+        if request.method == "OPTIONS" or any(path == ep for ep in EXEMPT_PATHS):
             return await call_next(request)
         # Check rate-limited paths
         if any(path.startswith(prefix) for prefix in RATE_LIMITED_PREFIXES):
@@ -181,6 +209,14 @@ def create_application() -> FastAPI:
                         headers={"Retry-After": str(int(retry_after) + 1)},
                     )
         return await call_next(request)
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=allow_creds,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     # ── Security Headers Middleware ───────────────────────────────────────────
     @app.middleware("http")
@@ -269,14 +305,21 @@ def create_application() -> FastAPI:
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
         logger.error("unhandled_system_exception", error=str(exc))
-        return JSONResponse(
+        response = JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={
                 "status": "error",
                 "error_code": "INTERNAL_SERVER_ERROR",
                 "message": "An internal system error occurred during request processing.",
             },
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+            },
         )
+        _apply_cors_headers_if_allowed(request, response, cors_origins, allow_creds)
+        return response
 
     # ── Routers ───────────────────────────────────────────────────────────────
     app.include_router(auth_router, prefix=settings.API_V1_STR)
@@ -365,7 +408,7 @@ def create_application() -> FastAPI:
                 },
             )
 
-    @app.get("/", tags=["System"], summary="Root endpoint")
+    @app.api_route("/", methods=["GET", "HEAD"], tags=["System"], summary="Root endpoint")
     async def root():
         return {
             "message": "HalluciSense API is running",

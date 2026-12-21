@@ -10,7 +10,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:contract": "node --experimental-strip-types src/services/__tests__/contract-normalization.test.ts"
+    "test:contract": "node --experimental-strip-types src/services/__tests__/contract-normalization.test.ts && node --experimental-strip-types src/services/__tests__/api-url.test.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.7.1",
