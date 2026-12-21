@@ -62,6 +62,25 @@ class ModelRegistry:
             return "onnx/model_qint8_arm64.onnx"
 
         if machine in {"x86_64", "amd64", "x64"}:
+            # Prefer a quantized ONNX artifact already baked into the local HF cache
+            # (Docker bakes onnx/model_quint8_avx2.onnx) to avoid a runtime download.
+            try:
+                from huggingface_hub import try_to_load_from_cache
+
+                for candidate in (
+                    "onnx/model_quint8_avx2.onnx",
+                    "onnx/model_qint8_avx512_vnni.onnx",
+                    "onnx/model_qint8_avx512.onnx",
+                ):
+                    cached = try_to_load_from_cache(
+                        "cross-encoder/nli-deberta-v3-small",
+                        filename=candidate,
+                    )
+                    if isinstance(cached, str):
+                        return candidate
+            except Exception:
+                pass
+
             flags = set()
             try:
                 with open("/proc/cpuinfo", "r", encoding="utf-8") as handle:

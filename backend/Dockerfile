@@ -20,7 +20,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir --prefix=/install -r requirements.txt
+    pip install --no-cache-dir --prefix=/install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 && \
+    grep -v '^--extra-index-url' requirements.txt > /tmp/requirements-pypi.txt && \
+    PYTHONPATH=/install/lib/python3.11/site-packages pip install --no-cache-dir --prefix=/install -r /tmp/requirements-pypi.txt && \
+    rm -f /tmp/requirements-pypi.txt && \
+    if PYTHONPATH=/install/lib/python3.11/site-packages pip list | grep -iq nvidia; then \
+        echo "ERROR: Unexpected CUDA/NVIDIA package detected in /install:" && \
+        PYTHONPATH=/install/lib/python3.11/site-packages pip list | grep -i nvidia && \
+        exit 1; \
+    fi
 
 # ---------- Runtime Stage ----------
 FROM python:3.11-slim
