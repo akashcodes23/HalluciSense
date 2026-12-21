@@ -30,7 +30,7 @@ def test_health_and_readiness_endpoints():
     """Verify GET /health and GET /ready probes."""
     res_h = client.get("/health")
     assert res_h.status_code == 200
-    assert res_h.json()["status"] == "healthy"
+    assert res_h.json()["status"] == "ok"
 
     res_r = client.get("/ready")
     assert res_r.status_code == 200

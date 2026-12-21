@@ -703,7 +703,8 @@ Respond STRICTLY in JSON using this schema:
         t_p3_start = time.perf_counter()
         has_llm_key = bool(getattr(settings, "GEMINI_API_KEY", "") or getattr(settings, "OPENAI_API_KEY", ""))
         if (not sample_responses or len(sample_responses) == 0) and getattr(settings, "ENABLE_SELF_CONSISTENCY", False) and has_llm_key:
-            sample_responses = self._generate_p3_samples(clean_text, query=query, count=5)
+            sample_count = max(1, min(5, int(getattr(settings, "MAX_SELF_CONSISTENCY_SAMPLES", 5))))
+            sample_responses = self._generate_p3_samples(clean_text, query=query, count=sample_count)
 
         if not sample_responses:
             p3_global = Pillar3Result(

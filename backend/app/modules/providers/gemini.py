@@ -222,6 +222,7 @@ class GeminiProvider(AbstractLLMProvider):
     """
 
     FALLBACK_MODELS: List[str] = [
+        "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-flash-latest",
         "gemini-2.5-flash",
@@ -229,6 +230,7 @@ class GeminiProvider(AbstractLLMProvider):
     ]
 
     SUPPORTED_MODELS: Set[str] = {
+        "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-flash-latest",
         "gemini-2.5-flash",
@@ -242,14 +244,14 @@ class GeminiProvider(AbstractLLMProvider):
     DEFAULTS = GeminiDefaults()
     MAX_CONFIG_CACHE_SIZE: int = 16
 
-    def __init__(self, model_slug: str = "gemini-3.6-flash"):
+    def __init__(self, model_slug: str = "gemini-3.8-flash"):
         if model_slug not in self.SUPPORTED_MODELS:
             logger.warning(
                 "gemini_unsupported_model_requested",
                 requested=model_slug,
-                fallback="gemini-3.6-flash",
+                fallback="gemini-3.8-flash",
             )
-            self._model_slug = "gemini-3.6-flash"
+            self._model_slug = "gemini-3.8-flash"
         else:
             self._model_slug = model_slug
 
@@ -308,17 +310,30 @@ class GeminiProvider(AbstractLLMProvider):
                 self._model_cache[model_name] = genai.GenerativeModel(model_name=model_name)
             return self._model_cache[model_name]
 
+    @staticmethod
+    def _is_gemini_3x(model_name: Optional[str]) -> bool:
+        return bool(model_name and model_name.strip().lower().startswith("gemini-3."))
+
     def _get_generation_config(
-        self, temperature: Optional[float] = None, request_logprobs: bool = True
+        self,
+        temperature: Optional[float] = None,
+        request_logprobs: bool = True,
+        model_name: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Retrieves generation config dict including response_logprobs and logprobs."""
-        temp = temperature if temperature is not None else self.DEFAULTS.temperature
+        """Retrieves generation config dict including response_logprobs and logprobs.
+
+        Gemini 3.x models deprecate/ignore legacy sampling parameters
+        (temperature, top_p, top_k), so those keys are omitted for 3.x slugs.
+        """
+        active_model = model_name or self._model_slug
         cfg: Dict[str, Any] = {
-            "temperature": temp,
-            "top_p": self.DEFAULTS.top_p,
-            "top_k": self.DEFAULTS.top_k,
             "max_output_tokens": self.DEFAULTS.max_output_tokens,
         }
+        if not self._is_gemini_3x(active_model):
+            temp = temperature if temperature is not None else self.DEFAULTS.temperature
+            cfg["temperature"] = temp
+            cfg["top_p"] = self.DEFAULTS.top_p
+            cfg["top_k"] = self.DEFAULTS.top_k
         if request_logprobs:
             cfg["response_logprobs"] = True
             cfg["logprobs"] = 5
@@ -334,7 +349,9 @@ class GeminiProvider(AbstractLLMProvider):
     ) -> object:
         """Executes generate_content with backoff retry policy for transient errors."""
         model_client = self._get_generative_model(model_name, system_prompt)
-        gen_config = self._get_generation_config(temperature=temperature, request_logprobs=True)
+        gen_config = self._get_generation_config(
+            temperature=temperature, request_logprobs=True, model_name=model_name
+        )
 
         max_retries = settings.GEMINI_MAX_RETRIES
         timeout_seconds = settings.GEMINI_GENERATION_TIMEOUT
@@ -359,7 +376,9 @@ class GeminiProvider(AbstractLLMProvider):
                                 error=str(gen_err),
                             )
                             fallback_cfg = self._get_generation_config(
-                                temperature=temperature, request_logprobs=False
+                                temperature=temperature,
+                                request_logprobs=False,
+                                model_name=model_name,
                             )
                             return model_client.generate_content(
                                 contents=formatted_contents,
