@@ -70,37 +70,14 @@ def verify_text(request: VerifyRequest):
     start_time = time.perf_counter()
     from app.core.engine.model_registry import ModelRegistry
     pipeline = ModelRegistry.get_pipeline()
-    retriever = pipeline.retriever
 
     text = request.text.strip()
     if not text:
         return {"error": "Text cannot be empty."}
 
-    # Extract sentences as claims
-    sentences = pipeline._split_sentences(text)
-    claims = [s[0] for s in sentences] if sentences else [text]
-
-    # Retrieve evidence
-    raw_evidence = retriever.retrieve(claims)
-    
-    # Map to Pipeline EvidenceItems
-    evidence_items = []
-    for e in raw_evidence:
-        evidence_items.append(EvidenceItem(
-            claim=claims[0],
-            snippet=e["snippet"],
-            source_name=e["source_name"],
-            source_url=e.get("source_url", ""),
-            similarity_score=e.get("similarity_score", 0.9),
-            is_supporting=e.get("is_supporting", True)
-        ))
-
-    # Run verification pipeline
+    # Run verification pipeline using _retrieve_evidence() (targeted SRO/relation queries)
     try:
-        report = pipeline.analyze_response(
-            full_text=text,
-            evidence_items=evidence_items
-        )
+        report = pipeline.analyze_response(full_text=text)
     finally:
         try:
             from app.core.engine.memory_utils import trim_process_memory
