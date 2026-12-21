@@ -4,6 +4,7 @@ from typing import List, Tuple, Optional, Dict, Any, Set
 import httpx
 
 from .types import Pillar1Result, EvidenceItem
+from .claim_decomposition import ClaimDecomposer
 from .entailment import EvidenceEntailmentEngine
 from .temporal import TemporalClaimEngine, TemporalStatus, EpistemicModality
 from .numeric_unit_checker import NumericUnitChecker, NumericUnitStatus
@@ -515,6 +516,7 @@ class Pillar1RetrievalEngine:
 
     def __init__(self):
         self.entailment_engine = EvidenceEntailmentEngine()
+        self.claim_decomposer = ClaimDecomposer(min_length=1, max_propositions_per_sentence=8)
         self.temporal_engine = TemporalClaimEngine()
         self.event_anchor_resolver = EventTemporalAnchorResolver()
         self.numeric_checker = NumericUnitChecker()
@@ -537,9 +539,14 @@ class Pillar1RetrievalEngine:
         ).strip()
         if t_clean:
             clean_text = t_clean
-        # Split on sentence boundaries, newlines, semicolons, and clause commas
-        raw_claims = re.split(r'(?<=[.!?])\s+|\n+|;\s*|(?<!\d),(?!\d)\s*', clean_text)
-        claims = [claim.strip() for claim in raw_claims if len(claim.strip().split()) >= 3]
+
+        # Decompose into sentences and coordinate clauses without breaking dates/appositives on raw commas
+        claims: List[str] = []
+        for sent in self.claim_decomposer.split_sentences(clean_text):
+            for prop in self.claim_decomposer.decompose_sentence(sent):
+                prop_clean = prop.strip()
+                if len(prop_clean.split()) >= 3:
+                    claims.append(prop_clean)
         if not claims:
             claims = [clean_text]
         self.last_claim_extraction_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -777,36 +784,44 @@ class Pillar1RetrievalEngine:
     def evaluate_claims_against_evidence(self, claims: List[str], external_evidence: List[EvidenceItem]) -> Tuple[float, List[EvidenceItem]]:
         import time
         t0 = time.perf_counter()
+        self._last_claim_evidence_map: Dict[str, List[EvidenceItem]] = {}
+        self.last_claim_analyses: List[Dict[str, Any]] = []
         if not claims:
             self.last_claim_statuses = []
             self.last_nli_ms = 0.0
             return 0.0, external_evidence
         if not external_evidence:
             self.last_claim_statuses = ["INSUFFICIENT_EVIDENCE" for _ in claims]
+            self.last_claim_analyses = [
+                {
+                    "claim": c,
+                    "status": "INSUFFICIENT_EVIDENCE",
+                    "error_score": 0.50,
+                    "relevant_evidence_count": 0,
+                    "supporting_count": 0,
+                    "contradicting_count": 0,
+                    "top_evidence_snippet": None,
+                    "evaluation_source": "no_external_evidence",
+                }
+                for c in claims
+            ]
             self.last_nli_ms = 0.0
             return 0.5, external_evidence
 
         claim_error_scores: List[float] = []
         claim_statuses: List[str] = []
+        # Track best (relevance_score, scored_item) per snippet so later claims do not clobber earlier matches
+        best_match_by_snippet: Dict[str, Tuple[float, EvidenceItem]] = {}
 
         for claim_idx, claim in enumerate(claims):
             sro = ScientificClaimReasoner.extract_sro(claim)
 
             # 1. Relevance Assessment before NLI aggregation (Phase 16B)
-            # Evaluate each evidence item and populate provenance metadata
             candidate_evidence: List[EvidenceItem] = []
             for raw_item in external_evidence:
                 rel_score, rel_reason = ScientificClaimReasoner.evaluate_relevance(
                     sro, raw_item.snippet, getattr(raw_item, "source_name", "")
                 )
-                raw_item.claim = claim
-                raw_item.claim_subject = sro.subject
-                raw_item.claim_relation = sro.relation
-                raw_item.claim_object = sro.obj
-                raw_item.relevance_score = round(rel_score, 4)
-                if not getattr(raw_item, "retrieval_query", None):
-                    raw_item.retrieval_query = sro.raw_claim
-
                 item = raw_item.model_copy() if hasattr(raw_item, "model_copy") else raw_item.copy()
                 item.claim = claim
                 item.claim_subject = sro.subject
@@ -820,20 +835,36 @@ class Pillar1RetrievalEngine:
                 if rel_score >= 0.40:
                     candidate_evidence.append(item)
                 else:
-                    # Irrelevant evidence excluded from decision
-                    raw_item.entailment_prob = 0.0
-                    raw_item.contradiction_prob = 0.0
-                    raw_item.neutral_prob = 1.0
+                    item.entailment_prob = 0.0
+                    item.contradiction_prob = 0.0
+                    item.neutral_prob = 1.0
+                    prev = best_match_by_snippet.get(raw_item.snippet)
+                    if prev is None:
+                        best_match_by_snippet[raw_item.snippet] = (rel_score, item)
 
             # Condition F: No relevant evidence available for this claim
             if not candidate_evidence:
+                self._last_claim_evidence_map[claim] = []
                 claim_statuses.append("INSUFFICIENT_EVIDENCE")
                 claim_error_scores.append(0.50)
+                self.last_claim_analyses.append(
+                    {
+                        "claim": claim,
+                        "status": "INSUFFICIENT_EVIDENCE",
+                        "error_score": 0.50,
+                        "relevant_evidence_count": 0,
+                        "supporting_count": 0,
+                        "contradicting_count": 0,
+                        "top_evidence_snippet": None,
+                        "evaluation_source": "insufficient_relevant_evidence",
+                    }
+                )
                 continue
 
             # Sort candidate evidence by relevance score descending
             candidate_evidence.sort(key=lambda x: getattr(x, "relevance_score", 0.0), reverse=True)
             top_candidates = candidate_evidence[:8]
+            self._last_claim_evidence_map[claim] = top_candidates
 
             # 2. Form NLI pairs for relevant candidate evidence
             pairs = [(claim, item.snippet) for item in top_candidates]
@@ -856,18 +887,10 @@ class Pillar1RetrievalEngine:
                 item.neutral_prob = round(neut, 4)
                 item.evaluation_source = eval_src
 
-                # Mirror scored metrics back to corresponding item in external_evidence
-                for raw_item in external_evidence:
-                    if raw_item.snippet == item.snippet:
-                        raw_item.entailment_prob = item.entailment_prob
-                        raw_item.contradiction_prob = item.contradiction_prob
-                        raw_item.neutral_prob = item.neutral_prob
-                        raw_item.evaluation_source = item.evaluation_source
-                        raw_item.claim_subject = item.claim_subject
-                        raw_item.claim_relation = item.claim_relation
-                        raw_item.claim_object = item.claim_object
-                        raw_item.relevance_score = item.relevance_score
-                        break
+                rel_val = float(item.relevance_score or 0.0)
+                prev = best_match_by_snippet.get(item.snippet)
+                if prev is None or rel_val > prev[0]:
+                    best_match_by_snippet[item.snippet] = (rel_val, item)
 
             # 4. Multi-passage Evidence Aggregation (Phase 16D Conditions A-F)
             supporting_passages = [
@@ -878,43 +901,69 @@ class Pillar1RetrievalEngine:
                 it for it in top_candidates
                 if it.contradiction_prob is not None and it.contradiction_prob >= 0.50 and it.contradiction_prob > (it.entailment_prob or 0.0)
             ]
-            neutral_passages = [
-                it for it in top_candidates
-                if it not in supporting_passages and it not in contradicting_passages
-            ]
 
             if supporting_passages and contradicting_passages:
                 max_supp_ent = max(it.entailment_prob for it in supporting_passages)
                 max_cont_prob = max(it.contradiction_prob for it in contradicting_passages)
                 if max_supp_ent >= 0.70 and max_cont_prob >= 0.70:
                     # Genuine conflicting relevant evidence produces an uncertainty state
-                    claim_statuses.append("INSUFFICIENT_EVIDENCE")
-                    claim_error_scores.append(0.50)
+                    status = "INSUFFICIENT_EVIDENCE"
+                    c_err = 0.50
                 elif max_supp_ent >= 0.80 and max_cont_prob < 0.70:
                     # Strongly entailed authoritative evidence dominates weaker counter-signals
-                    claim_statuses.append("VERIFIED")
-                    claim_error_scores.append(max(0.0, round(1.0 - max_supp_ent, 4)))
+                    status = "VERIFIED"
+                    c_err = max(0.0, round(1.0 - max_supp_ent, 4))
                 elif max_cont_prob >= 0.80 and max_supp_ent < 0.70:
                     # Strongly contradictory evidence dominates weaker signals
-                    claim_statuses.append("CONTRADICTED")
-                    claim_error_scores.append(max_cont_prob)
+                    status = "CONTRADICTED"
+                    c_err = max_cont_prob
                 else:
-                    claim_statuses.append("INSUFFICIENT_EVIDENCE")
-                    claim_error_scores.append(0.50)
+                    status = "INSUFFICIENT_EVIDENCE"
+                    c_err = 0.50
             elif contradicting_passages and not supporting_passages:
                 # Relevant contradictory evidence determines verdict (Condition B, Condition D)
-                max_cont = max(it.contradiction_prob for it in contradicting_passages)
-                claim_statuses.append("CONTRADICTED")
-                claim_error_scores.append(max_cont)
+                status = "CONTRADICTED"
+                c_err = max(it.contradiction_prob for it in contradicting_passages)
             elif supporting_passages and not contradicting_passages:
                 # Relevant supporting evidence determines verdict (Condition A, Condition C)
                 max_ent = max(it.entailment_prob for it in supporting_passages)
-                claim_statuses.append("VERIFIED")
-                claim_error_scores.append(max(0.0, round(1.0 - max_ent, 4)))
+                status = "VERIFIED"
+                c_err = max(0.0, round(1.0 - max_ent, 4))
             else:
                 # Relevant but neutral evidence does NOT become contradiction (Condition E)
-                claim_statuses.append("INSUFFICIENT_EVIDENCE")
-                claim_error_scores.append(0.50)
+                status = "INSUFFICIENT_EVIDENCE"
+                c_err = 0.50
+
+            claim_statuses.append(status)
+            claim_error_scores.append(c_err)
+            self.last_claim_analyses.append(
+                {
+                    "claim": claim,
+                    "status": status,
+                    "error_score": c_err,
+                    "relevant_evidence_count": len(top_candidates),
+                    "supporting_count": len(supporting_passages),
+                    "contradicting_count": len(contradicting_passages),
+                    "top_evidence_snippet": top_candidates[0].snippet if top_candidates else None,
+                    "evaluation_source": top_candidates[0].evaluation_source if top_candidates else "neural_deberta_nli",
+                }
+            )
+
+        # Mirror best-aligned claim provenance & NLI probabilities back to external_evidence without cross-claim clobbering
+        for raw_item in external_evidence:
+            best = best_match_by_snippet.get(raw_item.snippet)
+            if best is not None:
+                best_item = best[1]
+                raw_item.claim = best_item.claim
+                raw_item.claim_subject = best_item.claim_subject
+                raw_item.claim_relation = best_item.claim_relation
+                raw_item.claim_object = best_item.claim_object
+                raw_item.relevance_score = best_item.relevance_score
+                raw_item.retrieval_query = best_item.retrieval_query
+                raw_item.entailment_prob = best_item.entailment_prob
+                raw_item.contradiction_prob = best_item.contradiction_prob
+                raw_item.neutral_prob = best_item.neutral_prob
+                raw_item.evaluation_source = best_item.evaluation_source
 
         self.last_claim_statuses = claim_statuses
         self.last_nli_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -952,32 +1001,52 @@ class Pillar1RetrievalEngine:
             }:
                 fe_score = 0.0
 
-        # Symbolic checks against top retrieved evidence (relevant evidence only)
-        # Only evaluate numeric/negation/causal checks on single atomic assertions (len(claims) <= 1)
-        # to avoid false conflicts between distinct numbers in multi-claim texts (e.g. 0°C freezing vs 100°C boiling)
-        if len(claims) <= 1:
-            rel_evidence = [
-                e for e in evidence
-                if getattr(e, "relevance_score", None) is not None
-                and getattr(e, "relevance_score", 0.0) >= 0.40
-                and getattr(e, "snippet", "")
-            ]
-            ev_snippets = [e.snippet for e in rel_evidence]
-            if ev_snippets:
+        # Per-claim symbolic checks against each claim's own relevant evidence
+        # Running per-claim avoids cross-claim number collisions in multi-claim texts
+        claim_map = getattr(self, "_last_claim_evidence_map", {})
+        claim_analyses = getattr(self, "last_claim_analyses", [])
+        if claim_analyses:
+            updated_scores = False
+            for idx, claim in enumerate(claims):
+                rel_for_claim = [
+                    e for e in claim_map.get(claim, [])
+                    if getattr(e, "snippet", "")
+                ]
+                if not rel_for_claim:
+                    continue
+                ev_snippets = [e.snippet for e in rel_for_claim]
                 ev_combined = " ".join(ev_snippets[:3])
-                num_status, num_penalty, _ = self.numeric_checker.check_consistency(text, ev_combined)
-                if num_status in (NumericUnitStatus.NUMERIC_CONFLICT, NumericUnitStatus.SCALE_CONFLICT, NumericUnitStatus.UNIT_CONFLICT):
-                    fe_score = round(max(fe_score, num_penalty), 4)
+                max_penalty = 0.0
 
-                pol_res = self.negation_detector.analyze(text, ev_combined)
+                num_status, num_penalty, _ = self.numeric_checker.check_consistency(claim, ev_combined)
+                if num_status in (NumericUnitStatus.NUMERIC_CONFLICT, NumericUnitStatus.SCALE_CONFLICT, NumericUnitStatus.UNIT_CONFLICT):
+                    max_penalty = max(max_penalty, num_penalty)
+
+                pol_res = self.negation_detector.analyze(claim, ev_combined)
                 if pol_res.negation_inversion_detected or pol_res.antonym_inversion_detected:
-                    fe_score = round(max(fe_score, pol_res.confidence_penalty), 4)
+                    max_penalty = max(max_penalty, pol_res.confidence_penalty)
 
                 for snip in ev_snippets[:3]:
-                    caus_res = self.causal_checker.check_inversion(text, snip)
+                    caus_res = self.causal_checker.check_inversion(claim, snip)
                     if caus_res.is_inversion_detected:
-                        fe_score = round(max(fe_score, caus_res.confidence_penalty), 4)
+                        max_penalty = max(max_penalty, caus_res.confidence_penalty)
                         break
+
+                if max_penalty > 0.0 and idx < len(claim_analyses):
+                    prev_err = float(claim_analyses[idx]["error_score"])
+                    if max_penalty > prev_err:
+                        claim_analyses[idx]["error_score"] = round(max_penalty, 4)
+                        updated_scores = True
+                    if max_penalty >= 0.70:
+                        claim_analyses[idx]["status"] = "CONTRADICTED"
+                        if idx < len(self.last_claim_statuses):
+                            self.last_claim_statuses[idx] = "CONTRADICTED"
+
+            if updated_scores:
+                fe_score = round(
+                    sum(ca["error_score"] for ca in claim_analyses) / len(claim_analyses),
+                    4,
+                )
 
         # Check deterministic symbolic arithmetic & unit claims
         sym_reasoning = None

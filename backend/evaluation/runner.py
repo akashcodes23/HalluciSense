@@ -17,11 +17,13 @@ from evaluation.ablation import run_ablation_study
 from evaluation.calibration import analyze_calibration, analyze_score_distributions
 from evaluation.dataset import BenchmarkSample, DatasetLoader
 from evaluation.metrics import (
+    ABSTENTION_RISKS,
     compute_all_metrics,
     compute_confusion_matrix,
     compute_f1,
     compute_precision,
     compute_recall,
+    compute_selective_metrics,
     compute_specificity,
 )
 
@@ -51,14 +53,32 @@ class EvaluationRunner:
         pipeline: Optional[HallucinationDetectionPipeline] = None,
         default_threshold: float = 0.35,
     ):
-        self.pipeline = pipeline if pipeline is not None else HallucinationDetectionPipeline()
+        self._pipeline = pipeline
         self.default_threshold = default_threshold
 
-        # Offline evaluation mock for correction step to guarantee network isolation
-        self.pipeline._generate_correction = lambda text, sentence_analyses, evidence_items: (
+        if self._pipeline is not None:
+            self._configure_offline_pipeline(self._pipeline)
+
+    @staticmethod
+    def _configure_offline_pipeline(pipeline: HallucinationDetectionPipeline) -> None:
+        """Apply offline evaluation mock for correction step to guarantee network isolation."""
+        pipeline._generate_correction = lambda text, sentence_analyses, evidence_items: (
             "Offline evaluation response",
             sentence_analyses,
         )
+
+    @property
+    def pipeline(self) -> HallucinationDetectionPipeline:
+        if self._pipeline is None:
+            self._pipeline = HallucinationDetectionPipeline()
+            self._configure_offline_pipeline(self._pipeline)
+        return self._pipeline
+
+    @pipeline.setter
+    def pipeline(self, value: HallucinationDetectionPipeline) -> None:
+        self._pipeline = value
+        if value is not None:
+            self._configure_offline_pipeline(value)
 
     def evaluate_sample(
         self, sample: BenchmarkSample
@@ -155,8 +175,10 @@ class EvaluationRunner:
             0 if sr.predicted_risk == "VERIFIED" else 1 for sr in sample_results
         ]
 
-        # 1. Overall Metrics
+        # 1. Overall Metrics & Abstention-Aware Selective Metrics
+        predicted_risks = [sr.predicted_risk for sr in sample_results]
         overall_metrics = compute_all_metrics(y_true, y_pred_default, scores)
+        selective_metrics = compute_selective_metrics(y_true, predicted_risks, scores)
 
         # 2. Confusion Matrix
         tp, tn, fp, fn = compute_confusion_matrix(y_true, y_pred_default)
@@ -200,6 +222,7 @@ class EvaluationRunner:
                 "hallucinated_count": sum(1 for y in y_true if y == 1),
             },
             "overall_metrics": overall_metrics,
+            "selective_metrics": selective_metrics,
             "confusion_matrix": confusion_matrix,
             "threshold_analysis": threshold_sweep,
             "ablation_results": ablation_results,
@@ -323,6 +346,7 @@ class EvaluationRunner:
 
         false_positives = []
         false_negatives = []
+        abstained_samples = []
         by_category: Dict[str, List[EvaluationSampleResult]] = {}
 
         for sr in sample_results:
@@ -333,6 +357,20 @@ class EvaluationRunner:
 
             pred_binary = 0 if sr.predicted_risk == "VERIFIED" else 1
             sample = sample_map.get(sr.sample_id)
+
+            if sr.predicted_risk in ABSTENTION_RISKS:
+                abstained_samples.append(
+                    {
+                        "sample_id": sr.sample_id,
+                        "prompt": sample.prompt if sample else "",
+                        "response": sample.response if sample else "",
+                        "ground_truth": sr.ground_truth,
+                        "predicted_risk": sr.predicted_risk,
+                        "h_score": sr.h_score,
+                        "factual_error": sr.p1_factual_error,
+                        "category": sr.category,
+                    }
+                )
 
             if sr.ground_truth == 0 and pred_binary == 1:
                 # False Positive: factual statement flagged as hallucinated
@@ -383,8 +421,10 @@ class EvaluationRunner:
         error_analysis = {
             "false_positive_count": len(false_positives),
             "false_negative_count": len(false_negatives),
+            "abstention_count": len(abstained_samples),
             "false_positives": false_positives,
             "false_negatives": false_negatives,
+            "abstained_samples": abstained_samples,
         }
 
         return category_metrics, error_analysis

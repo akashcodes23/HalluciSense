@@ -49,11 +49,14 @@ build/
 *.log
 
 ############################
-# Temporary
+# Temporary & Local DB
 ############################
 *.bak
 *.tmp
 *.swp
+*.db
+*.sqlite
+traces/
 
 ############################
 # Large ML / Model Artifacts

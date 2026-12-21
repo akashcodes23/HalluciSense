@@ -62,6 +62,25 @@ class ModelRegistry:
             return "onnx/model_qint8_arm64.onnx"
 
         if machine in {"x86_64", "amd64", "x64"}:
+            # Prefer a quantized ONNX artifact already baked into the local HF cache
+            # (Docker bakes onnx/model_quint8_avx2.onnx) to avoid a runtime download.
+            try:
+                from huggingface_hub import try_to_load_from_cache
+
+                for candidate in (
+                    "onnx/model_quint8_avx2.onnx",
+                    "onnx/model_qint8_avx512_vnni.onnx",
+                    "onnx/model_qint8_avx512.onnx",
+                ):
+                    cached = try_to_load_from_cache(
+                        "cross-encoder/nli-deberta-v3-small",
+                        filename=candidate,
+                    )
+                    if isinstance(cached, str):
+                        return candidate
+            except Exception:
+                pass
+
             flags = set()
             try:
                 with open("/proc/cpuinfo", "r", encoding="utf-8") as handle:
@@ -95,17 +114,20 @@ class ModelRegistry:
             with cls._lock:
                 if cls._nli_model is None or cls._nli_tokenizer is None:
                     import os
+                    import sys
                     os.environ["USE_TF"] = "0"
                     os.environ["USE_TORCH"] = "1"
-                    import torch
                     from transformers import AutoTokenizer
                     from optimum.onnxruntime import ORTModelForSequenceClassification
 
-                    torch.set_num_threads(1)
-                    try:
-                        torch.set_num_interop_threads(1)
-                    except RuntimeError:
-                        pass
+                    # Only configure PyTorch threads if torch was already imported elsewhere
+                    if "torch" in sys.modules:
+                        torch_mod = sys.modules["torch"]
+                        torch_mod.set_num_threads(1)
+                        try:
+                            torch_mod.set_num_interop_threads(1)
+                        except RuntimeError:
+                            pass
 
                     artifact = cls._quantized_nli_file()
                     logger.info(

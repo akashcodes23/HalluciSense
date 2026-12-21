@@ -774,7 +774,6 @@ Respond STRICTLY in JSON using this schema:
                     status="VERIFIED",
                     reasoning="Conversational discourse framing; non-assertive phrase.",
                 )
-                all_sent_p1_statuses.append("VERIFIED")
             else:
                 clean_sent = self.clean_conversational_prefix(sent_text)
                 target_sent = clean_sent if (clean_sent and not self._is_conversational_filler(clean_sent)) else sent_text
@@ -997,13 +996,8 @@ Respond STRICTLY in JSON using this schema:
             overall_color = "#6B7280"
             decision_override_reason = "Selective prediction abstention: no atomic factual claims to verify"
         else:
-            # Filter out conversational filler sentences from whole-response gating
-            factual_p1_statuses = [
-                s for idx, s in enumerate(p1_statuses)
-                if not self._is_conversational_filler(sentence_spans[idx][0] if idx < len(sentence_spans) else "")
-            ]
-            if not factual_p1_statuses:
-                factual_p1_statuses = p1_statuses
+            # Conversational filler sentences are already excluded from all_sent_p1_statuses
+            factual_p1_statuses = list(p1_statuses)
 
             all_supported = all(s in ("VERIFIED", "SUPPORTED") for s in factual_p1_statuses)
             has_insufficient = any(s == "INSUFFICIENT_EVIDENCE" for s in factual_p1_statuses)

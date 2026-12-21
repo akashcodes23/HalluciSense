@@ -4,6 +4,13 @@ Supports async SQLAlchemy engine for PostgreSQL migrations.
 """
 import asyncio
 from logging.config import fileConfig
+from pathlib import Path
+import sys
+
+# Ensure backend/ is importable regardless of working directory
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
 from alembic import context
 from sqlalchemy import pool
@@ -26,12 +33,21 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def _resolve_offline_url() -> str:
+    url = settings.DATABASE_URL
+    if "+asyncpg" in url:
+        return url.replace("+asyncpg", "", 1)
+    if "+aiosqlite" in url:
+        return url.replace("+aiosqlite", "", 1)
+    return settings.DATABASE_URL_SYNC
+
+
 def run_migrations_offline() -> None:
     """
     Run migrations in 'offline' mode.
     Emits SQL to stdout without an actual DB connection.
     """
-    url = settings.DATABASE_URL_SYNC
+    url = _resolve_offline_url()
     context.configure(
         url=url,
         target_metadata=target_metadata,

@@ -214,8 +214,22 @@ class ScientificClaimReasoner:
                     domain="astronomy",
                 )
 
-        # General Fallback SRO: subject is first substantive noun phrase, relation is predicate
-        words = [w for w in clean.split() if w.lower() not in {"the", "a", "an", "this", "that"}]
+        # General Fallback SRO: extract subject before copula if present, else first substantive words
+        m_copula = re.search(r"^(?:the\s+|a\s+|an\s+)?(.*?)\s+\b(is|are|was|were|has|have)\b\s+(.*)$", clean, re.IGNORECASE)
+        if m_copula:
+            raw_subj = m_copula.group(1).strip()
+            copula_rel = m_copula.group(2).strip().lower()
+            pred_obj = m_copula.group(3).strip()
+            if raw_subj and len(raw_subj.split()) <= 4:
+                return ClaimSRO(
+                    raw_claim=claim_text,
+                    subject=raw_subj.lower(),
+                    relation=copula_rel,
+                    obj=pred_obj,
+                    domain="general",
+                )
+
+        words = [w for w in clean.split() if w.lower() not in {"the", "a", "an", "this", "that", "is", "are", "was", "were"}]
         subj = " ".join(words[:2]).lower() if len(words) >= 2 else (words[0].lower() if words else clean.lower())
         return ClaimSRO(
             raw_claim=claim_text,
@@ -488,23 +502,30 @@ class ScientificClaimReasoner:
 
         # Check for named proper nouns in claim (e.g. "Zandor", "Valoria", "Arkonians", "Gliese", "Mars")
         claim_words = re.findall(r"\b[A-Za-z0-9-]+\b", sro.raw_claim)
-        named_tokens = [
-            w.lower() for i, w in enumerate(claim_words)
-            if w and w[0].isupper() and len(w) > 2 and w.lower() not in STOPWORDS
-            and w.upper() not in {"DNA", "RNA", "ATP", "NASA", "USA", "UK"}
-            and (i > 0 or w.lower() not in {"deep", "high", "low", "great", "small", "first", "last", "ancient", "modern", "true", "false", "many", "some", "unicorns", "animal"})
-        ]
+        is_all_caps = sro.raw_claim.isupper() or (sum(1 for w in claim_words if w.isupper()) / max(1, len(claim_words)) > 0.5)
+        named_tokens = []
+        if not is_all_caps:
+            named_tokens = [
+                w.lower() for i, w in enumerate(claim_words)
+                if w and w[0].isupper() and len(w) > 2 and w.lower() not in STOPWORDS
+                and w.upper() not in {"DNA", "RNA", "ATP", "NASA", "USA", "UK"}
+                and (i > 0 or w.lower() not in {"deep", "high", "low", "great", "small", "first", "last", "ancient", "modern", "true", "false", "many", "some", "unicorns", "animal"})
+            ]
         if named_tokens:
             missing_named = [nt for nt in named_tokens if nt not in snip_lower and nt not in title_lower]
-            if missing_named:
+            if len(missing_named) == len(named_tokens):
                 return 0.10, f"Entity mismatch: Snippet does not mention distinctive named entities: {missing_named}"
 
         subj_words = [w for w in re.findall(r"\w+", claim_subj) if len(w) > 2 and w not in STOPWORDS]
-        if not subj_words:
-            return 0.20, "No substantive entity terms in claim subject"
+        in_snip = all(w in snip_lower for w in subj_words) if subj_words else False
+        in_title = all(w in title_lower for w in subj_words) if subj_words else False
 
-        in_snip = all(w in snip_lower for w in subj_words)
-        in_title = all(w in title_lower for w in subj_words)
+        substantive_claim_words = [w for w in re.findall(r"\w+", sro.raw_claim.lower()) if len(w) > 2 and w not in STOPWORDS]
+        matching_substantive = [w for w in substantive_claim_words if w in snip_lower or w in title_lower]
+        if len(matching_substantive) >= max(2, int(len(substantive_claim_words) * 0.35)):
+            if in_snip or in_title:
+                return 0.85, f"High substantive alignment on {matching_substantive}"
+            return 0.70, f"Substantive topical alignment on claim concepts {matching_substantive}"
 
         if in_snip:
             return 0.75, f"Substantive entity match on {claim_subj} in evidence snippet"

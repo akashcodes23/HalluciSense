@@ -21,30 +21,14 @@ import type {
   SentenceScore,
   EvidenceItem,
 } from "@/types/hallucisense";
+import { resolveClientApiBaseUrl } from "./api-url.ts";
 
 const getBaseUrl = (): string => {
-  if (typeof window !== "undefined") {
-    const savedUrl = localStorage.getItem("hallucisense_api_url");
-    if (savedUrl) {
-      return savedUrl;
-    }
-  }
-  if (process.env.NEXT_PUBLIC_API_BASE_URL) {
-    return process.env.NEXT_PUBLIC_API_BASE_URL;
-  }
-  if (process.env.NEXT_PUBLIC_API_URL) {
-    return process.env.NEXT_PUBLIC_API_URL;
-  }
-  if (process.env.NODE_ENV === "production" || process.env.NEXT_PUBLIC_APP_ENV === "production") {
-    return "https://hallucisense-production-c0ee.up.railway.app";
-  }
-  if (typeof window !== "undefined") {
-    const host = window.location.hostname;
-    if (host !== "localhost" && host !== "127.0.0.1") {
-      return "https://hallucisense-production-c0ee.up.railway.app";
-    }
-  }
-  return "http://localhost:8000";
+  const storedUrl =
+    typeof window !== "undefined"
+      ? localStorage.getItem("hallucisense_api_url")
+      : null;
+  return resolveClientApiBaseUrl({ storedUrl });
 };
 
 async function request<T>(

@@ -86,29 +86,34 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         host=settings.HOST,
     )
     logger.info("[HalluciSense] application process started")
-    # Optimize PyTorch CPU threading for container resource efficiency
-    try:
-        import torch
-        torch.set_num_threads(1)
-        torch.set_num_interop_threads(1)
-        logger.info("pytorch_threads_configured", threads=torch.get_num_threads())
-    except Exception as e:
-        logger.warning("pytorch_thread_config_skipped", error=str(e))
+    # Optimize PyTorch CPU threading only if torch is already loaded (avoid eager ~200 MB import)
+    import sys
+    if "torch" in sys.modules:
+        try:
+            torch_mod = sys.modules["torch"]
+            torch_mod.set_num_threads(1)
+            torch_mod.set_num_interop_threads(1)
+            logger.info("pytorch_threads_configured", threads=torch_mod.get_num_threads())
+        except Exception as e:
+            logger.warning("pytorch_thread_config_skipped", error=str(e))
 
-    # Initialize Railway Volume Storage Directories (/data)
+    # Initialize optional persistent volume storage directories (/data) if mounted
     from pathlib import Path
     data_dir = Path("/data")
     if data_dir.exists():
         for sub in ["traces", "models", "cache", "faiss", "reports"]:
             (data_dir / sub).mkdir(parents=True, exist_ok=True)
-        logger.info("railway_volume_storage_initialized", path="/data")
+        logger.info("volume_storage_initialized", path="/data")
 
-    # Start background model initialization so HTTP server binds immediately
-    app.state.readiness_status = "STARTING"
+    # Start background model initialization only when explicitly enabled
     app.state.readiness_error = None
-    import asyncio
-    warmup_task = asyncio.create_task(_background_warmup(app))
-    app.state.warmup_task = warmup_task
+    app.state.warmup_task = None
+    if getattr(settings, "ENABLE_STARTUP_WARMUP", False):
+        app.state.readiness_status = "STARTING"
+        import asyncio
+        app.state.warmup_task = asyncio.create_task(_background_warmup(app))
+    else:
+        app.state.readiness_status = "READY"
 
     yield
     logger.info("HalluciSense shutting down")
@@ -121,6 +126,30 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
 # Application Factory
 # ---------------------------------------------------------------------------
 
+def _apply_cors_headers_if_allowed(
+    request: Request,
+    response: JSONResponse,
+    cors_origins: list[str],
+    allow_creds: bool,
+) -> None:
+    """Attach CORS headers on ServerErrorMiddleware responses (which bypass CORSMiddleware)."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return
+    if "*" in cors_origins and not settings.is_production:
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        return
+    if origin in cors_origins:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        if allow_creds:
+            response.headers["Access-Control-Allow-Credentials"] = "true"
+        existing_vary = response.headers.get("Vary", "")
+        vary_values = [v.strip() for v in existing_vary.split(",") if v.strip()]
+        if not any(v.lower() == "origin" for v in vary_values):
+            vary_values.append("Origin")
+            response.headers["Vary"] = ", ".join(vary_values)
+
+
 def create_application() -> FastAPI:
     app = FastAPI(
         title=settings.PROJECT_NAME,
@@ -129,21 +158,27 @@ def create_application() -> FastAPI:
             "HalluciSense — A Confidence-Aware Hybrid Framework "
             "for Detecting and Quantifying Hallucinations in LLMs."
         ),
-        # ✅ FIXED: Docs at root so they work on Railway
+        # OpenAPI & Docs exposed at root paths
         openapi_url="/openapi.json",
         docs_url="/docs",
         redoc_url="/redoc",
         lifespan=lifespan,
     )
 
-    # ── CORS & Compression ───────────────────────────────────────────────────
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.get_cors_origins(),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # ── CORS & Middleware Stack ──────────────────────────────────────────────
+    # Starlette executes middleware LIFO (last registered runs outermost).
+    # Desired outer -> inner order:
+    #   request_tracing -> security_headers -> CORSMiddleware -> rate_limit -> GZip -> ExceptionMiddleware -> routes
+    # Placing CORSMiddleware outside rate_limit ensures 429 responses carry CORS headers
+    # and OPTIONS preflights bypass rate limiting.
+    cors_origins = settings.get_cors_origins()
+    if settings.is_production and not cors_origins:
+        logger.warning(
+            "cors_origins_empty_in_production",
+            hint="Set ALLOWED_ORIGINS to explicit HTTPS origin(s).",
+        )
+    allow_creds = "*" not in cors_origins
+
     app.add_middleware(GZipMiddleware, minimum_size=1000)
 
     # ── Rate Limiting Middleware ──────────────────────────────────────────────
@@ -153,8 +188,8 @@ def create_application() -> FastAPI:
     @app.middleware("http")
     async def rate_limit_middleware(request: Request, call_next):
         path = request.url.path
-        # Skip exempt paths
-        if any(path == ep for ep in EXEMPT_PATHS):
+        # Skip exempt paths and CORS preflights
+        if request.method == "OPTIONS" or any(path == ep for ep in EXEMPT_PATHS):
             return await call_next(request)
         # Check rate-limited paths
         if any(path.startswith(prefix) for prefix in RATE_LIMITED_PREFIXES):
@@ -174,6 +209,14 @@ def create_application() -> FastAPI:
                         headers={"Retry-After": str(int(retry_after) + 1)},
                     )
         return await call_next(request)
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=allow_creds,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     # ── Security Headers Middleware ───────────────────────────────────────────
     @app.middleware("http")
@@ -262,14 +305,21 @@ def create_application() -> FastAPI:
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
         logger.error("unhandled_system_exception", error=str(exc))
-        return JSONResponse(
+        response = JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={
                 "status": "error",
                 "error_code": "INTERNAL_SERVER_ERROR",
                 "message": "An internal system error occurred during request processing.",
             },
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+            },
         )
+        _apply_cors_headers_if_allowed(request, response, cors_origins, allow_creds)
+        return response
 
     # ── Routers ───────────────────────────────────────────────────────────────
     app.include_router(auth_router, prefix=settings.API_V1_STR)
@@ -307,42 +357,10 @@ def create_application() -> FastAPI:
 
     _app_start_time = time.time()
 
-    @app.get("/health", tags=["System"], summary="System health check with memory telemetry")
+    @app.get("/health", tags=["System"], summary="Fast liveness health check")
     @app.get("/healthz", tags=["System"], summary="System liveness check")
     async def health_check():
-        import os, psutil
-        from app.core.engine.model_registry import ModelRegistry
-        from app.models.registry import registry
-        try:
-            process = psutil.Process(os.getpid())
-            mem_mb = round(process.memory_info().rss / (1024 * 1024), 2)
-        except Exception:
-            mem_mb = 0.0
-
-        init_counts = ModelRegistry.get_init_counts()
-        model_status = registry.get_model_status()
-        uptime_sec = round(time.time() - _app_start_time, 1)
-        commit_sha = os.getenv("RAILWAY_GIT_COMMIT_SHA", os.getenv("GIT_COMMIT_SHA", "ab1659f"))
-        return {
-            "status": "healthy",
-            "version": settings.VERSION,
-            "commit_sha": commit_sha,
-            "uptime_seconds": uptime_sec,
-            "worker_count": 1,
-            "memory_mb": mem_mb,
-            "memory_rss_mb": mem_mb,
-            "active_model": model_status.get("active_model", "hybrid"),
-            "hybrid_available": model_status.get("hybrid_available", True),
-            "fallback_active": model_status.get("fallback_active", False),
-            "nli_singleton": bool(init_counts.get("nli_model", 0) <= 1),
-            "models": {
-                "nli_model": init_counts.get("nli_model", 0) > 0,
-                "sentence_transformer": init_counts.get("sentence_transformer", 0) > 0,
-                "cross_encoder_reranker": init_counts.get("cross_encoder_reranker", 0) > 0,
-                "pipeline": init_counts.get("pipeline", 0) > 0,
-            },
-            "model_counts": init_counts,
-        }
+        return {"status": "ok"}
 
     @app.get("/ready", tags=["System"], summary="Deep component readiness check")
     @app.get("/readyz", tags=["System"], summary="Deep component readiness check")
@@ -390,7 +408,7 @@ def create_application() -> FastAPI:
                 },
             )
 
-    @app.get("/", tags=["System"], summary="Root endpoint")
+    @app.api_route("/", methods=["GET", "HEAD"], tags=["System"], summary="Root endpoint")
     async def root():
         return {
             "message": "HalluciSense API is running",

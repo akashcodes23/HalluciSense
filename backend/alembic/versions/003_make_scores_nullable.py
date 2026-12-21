@@ -17,54 +17,50 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.alter_column(
-        'verification_reports',
-        'confidence_gap_score',
-        existing_type=sa.Float(),
-        nullable=True,
-    )
-    op.alter_column(
-        'verification_reports',
-        'consistency_failure_score',
-        existing_type=sa.Float(),
-        nullable=True,
-    )
-    op.alter_column(
-        'sentence_analyses',
-        'confidence_gap',
-        existing_type=sa.Float(),
-        nullable=True,
-    )
-    op.alter_column(
-        'sentence_analyses',
-        'consistency_failure',
-        existing_type=sa.Float(),
-        nullable=True,
-    )
+    with op.batch_alter_table('verification_reports') as batch_op:
+        batch_op.alter_column(
+            'confidence_gap_score',
+            existing_type=sa.Float(),
+            nullable=True,
+        )
+        batch_op.alter_column(
+            'consistency_failure_score',
+            existing_type=sa.Float(),
+            nullable=True,
+        )
+    with op.batch_alter_table('sentence_analyses') as batch_op:
+        batch_op.alter_column(
+            'confidence_gap',
+            existing_type=sa.Float(),
+            nullable=True,
+        )
+        batch_op.alter_column(
+            'consistency_failure',
+            existing_type=sa.Float(),
+            nullable=True,
+        )
 
 
 def downgrade() -> None:
-    op.alter_column(
-        'verification_reports',
-        'confidence_gap_score',
-        existing_type=sa.Float(),
-        nullable=False,
-    )
-    op.alter_column(
-        'verification_reports',
-        'consistency_failure_score',
-        existing_type=sa.Float(),
-        nullable=False,
-    )
-    op.alter_column(
-        'sentence_analyses',
-        'confidence_gap',
-        existing_type=sa.Float(),
-        nullable=False,
-    )
-    op.alter_column(
-        'sentence_analyses',
-        'consistency_failure',
-        existing_type=sa.Float(),
-        nullable=False,
-    )
+    with op.batch_alter_table('verification_reports') as batch_op:
+        batch_op.alter_column(
+            'confidence_gap_score',
+            existing_type=sa.Float(),
+            nullable=False,
+        )
+        batch_op.alter_column(
+            'consistency_failure_score',
+            existing_type=sa.Float(),
+            nullable=False,
+        )
+    with op.batch_alter_table('sentence_analyses') as batch_op:
+        batch_op.alter_column(
+            'confidence_gap',
+            existing_type=sa.Float(),
+            nullable=False,
+        )
+        batch_op.alter_column(
+            'consistency_failure',
+            existing_type=sa.Float(),
+            nullable=False,
+        )

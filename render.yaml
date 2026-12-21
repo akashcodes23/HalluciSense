@@ -1,0 +1,66 @@
+services:
+  - type: web
+    name: hallucisense-backend
+    runtime: docker
+    region: singapore
+    plan: standard
+    dockerContext: backend
+    dockerfilePath: backend/Dockerfile
+    healthCheckPath: /healthz
+    # Manual deployment required while autoDeploy is false (or trigger via Render Deploy Hook).
+    # Updating render.yaml alone does NOT update an existing Render service's live env vars
+    # until Blueprint sync or manual dashboard update + redeploy.
+    autoDeploy: false
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: ENVIRONMENT
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "10000"
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: ALLOWED_ORIGINS
+        value: https://halluci-sense.vercel.app
+      - key: ENABLE_STARTUP_WARMUP
+        value: "false"
+      - key: HALLUCISENSE_ENABLE_RERANKER
+        value: "false"
+      - key: ENABLE_SELF_CONSISTENCY
+        value: "true"
+      - key: MAX_SELF_CONSISTENCY_SAMPLES
+        value: "5"
+      - key: ENABLE_AUTOMATIC_CORRECTION
+        value: "false"
+      - key: MAX_CONCURRENT_ANALYSES
+        value: "2"
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: TOKENIZERS_PARALLELISM
+        value: "false"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: ONNXRUNTIME_INTRA_OP_NUM_THREADS
+        value: "1"
+      - key: ONNXRUNTIME_INTER_OP_NUM_THREADS
+        value: "1"
+      - key: SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SENTRY_DSN
+        sync: false

@@ -197,7 +197,10 @@ def health_check() -> Dict[str, Any]:
 
 @router.get("/debug/filesystem", response_model=Dict[str, Any], summary="Filesystem Diagnostic Audit")
 def filesystem_debug() -> Dict[str, Any]:
-    """Temporary diagnostic endpoint inspecting runtime directory layout, joblib files, and git SHA."""
+    """Diagnostic endpoint inspecting runtime directory layout, joblib files, and git SHA."""
+    from app.core.config import settings
+    if settings.is_production or not settings.ENABLE_DEBUG_API:
+        raise HTTPException(status_code=404, detail="Not found")
     import os
     import sklearn
     import joblib
@@ -226,7 +229,7 @@ def filesystem_debug() -> Dict[str, Any]:
     json_files = scan_dir_recursive(cwd_path, "*.json")
 
     detailed_status = registry.get_detailed_health_status()
-    git_sha = os.getenv("RAILWAY_GIT_COMMIT_SHA") or os.getenv("GIT_COMMIT_SHA") or "33c15b36f4801d253595c2999c5734b712f435ca"
+    git_sha = os.getenv("RENDER_GIT_COMMIT") or os.getenv("GIT_COMMIT_SHA") or "33c15b36f4801d253595c2999c5734b712f435ca"
 
     return {
         "cwd": cwd,
@@ -251,7 +254,7 @@ def version_metadata() -> Dict[str, Any]:
     import sklearn
     import joblib
 
-    git_sha = os.getenv("RAILWAY_GIT_COMMIT_SHA") or os.getenv("GIT_COMMIT_SHA") or "33c15b36f4801d253595c2999c5734b712f435ca"
+    git_sha = os.getenv("RENDER_GIT_COMMIT") or os.getenv("GIT_COMMIT_SHA") or "33c15b36f4801d253595c2999c5734b712f435ca"
     return {
         "framework": "HalluciSense",
         "version": "1.0.0",
