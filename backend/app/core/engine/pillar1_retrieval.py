@@ -51,7 +51,7 @@ def _clean_entity_mention(name: str) -> str:
     if not name:
         return ""
     clean = name.strip().rstrip(",.")
-    m = re.search(r'\b(?:and|or|but|while|whereas|that)\s+([A-Za-z\s’\'-]+)$', clean, re.IGNORECASE)
+    m = re.search(r'\b(?:and|or|but|while|whereas|that)\s+([A-Za-z\u00C0-\u024F\s’\'-]+)$', clean, re.IGNORECASE)
     if m:
         clean = m.group(1).strip()
     clean = re.sub(r'^(?:the|a|an|city of)\s+', '', clean, flags=re.IGNORECASE).strip()
@@ -127,11 +127,12 @@ def extract_capital_relation(text: str) -> Optional[Tuple[str, str]]:
             if re.search(r'\b(?:is|was|are|were)\s+not\b|\bnot\s+(?:the\s+)?capital\b|\bnever\s+the\s+capital\b', clause, re.IGNORECASE):
                 continue
 
-            # Pattern 2: (The) (modifier) capital (city) of Y is/was (the) (city of) X
-            # E.g. 'The capital of Germany is Berlin', 'The capital city of Australia is Canberra',
-            #      'The capital of Germany is the city of Berlin.'
+            # Pattern 2: (The) (modifier) capital (city) of Y (, appositive clause,) is/was (the) (city of) X
+            # E.g. 'The capital of Germany is Berlin',
+            #      'The current capital of Brazil, since its construction in 1960, is Brasília.'
+            _ENT = r"[A-Za-z\u00C0-\u024F\s’'-]"
             m2 = re.search(
-                r'\b(?:the\s+)?(?:(?:official|state|national|federal|provincial|administrative)\s+)*capital\s+(?:city\s+)?of\s+(?:the\s+)?(?:(?:[a-z]{3,15}\s+){0,2}(?:state|country|nation|province|territory)\s+of\s+)?([A-Za-z\s’\'-]{2,35}?)\s+(?:is|was)\s+(?:the\s+)?(?:city\s+of\s+)?([A-Za-z\s’\'-]{2,35}?)(?:\.|\s*[,;]|\s+and\b|\s+with\b|\s+in\b|\s+as\b|\Z)',
+                rf'\b(?:the\s+)?(?:(?:current|official|state|national|federal|provincial|administrative)\s+)*capital\s+(?:city\s+)?of\s+(?:the\s+)?(?:(?:[a-z]{{3,15}}\s+){{0,2}}(?:state|country|nation|province|territory)\s+of\s+)?({_ENT}{{2,35}}?)(?:,\s*[^,]{{1,45}}?,)?\s+(?:is|was)\s+(?:the\s+)?(?:city\s+of\s+)?({_ENT}{{2,35}}?)(?:\.|\s*[,;]|\s+and\b|\s+with\b|\s+in\b|\s+as\b|\Z)',
                 clause,
                 re.IGNORECASE,
             )
@@ -146,7 +147,7 @@ def extract_capital_relation(text: str) -> Optional[Tuple[str, str]]:
             # Pattern 3: Y's (modifier) capital (city) is/was (the) (city of) X
             # E.g. "Germany's capital is Berlin", "Karnataka's state capital is Bengaluru"
             m3 = re.search(
-                r'\b([A-Za-z\s’\'-]{2,35}?)(?:\'s|’s)\s+(?:(?:official|state|national|federal|provincial|administrative)\s+)*capital\s+(?:city\s+)?(?:is|was)\s+(?:the\s+)?(?:city\s+of\s+)?([A-Za-z\s’\'-]{2,35}?)(?:\.|\s*[,;]|\s+and\b|\s+with\b|\s+in\b|\s+as\b|\Z)',
+                rf'\b({_ENT}{{2,35}}?)(?:\'s|’s)\s+(?:(?:current|official|state|national|federal|provincial|administrative)\s+)*capital\s+(?:city\s+)?(?:is|was)\s+(?:the\s+)?(?:city\s+of\s+)?({_ENT}{{2,35}}?)(?:\.|\s*[,;]|\s+and\b|\s+with\b|\s+in\b|\s+as\b|\Z)',
                 clause,
                 re.IGNORECASE,
             )
@@ -162,7 +163,7 @@ def extract_capital_relation(text: str) -> Optional[Tuple[str, str]]:
             # E.g. 'Berlin is the capital of Germany.', 'Bengaluru is the official state capital of Karnataka.'
             # Also supports parenthetical annotations like 'Canberra (KAN-brə) is the capital city of Australia'
             m1 = re.search(
-                r'\b([A-Za-z\s’\'-]{2,35}?)(?:\s*\([^)]*\))?(?:,\s*(?:also known as|officially|formerly)[^,]+?,?)?\s+(?:is|was)\s+(?:the\s+)?(?:(?:official|state|national|federal|provincial|administrative)\s+)*capital\s+(?:city\s+)?(?:and\s+[a-z\s]{1,20}?\s+city\s+)?of\s+(?:the\s+)?(?:(?:[a-z]{3,15}\s+){0,2}(?:state|country|nation|province|territory)\s+of\s+)?([A-Za-z\s’\'-]{2,35}?)(?:\.|\s*[,;]|\s+and\b|\s+with\b|\s+in\b|\s+as\b|\Z)',
+                rf'\b({_ENT}{{2,35}}?)(?:\s*\([^)]*\))?(?:,\s*(?:also known as|officially|formerly)[^,]+?,?)?\s+(?:is|was)\s+(?:the\s+)?(?:(?:current|official|state|national|federal|provincial|administrative)\s+)*capital\s+(?:city\s+)?(?:and\s+[a-z\s]{{1,20}}?\s+city\s+)?of\s+(?:the\s+)?(?:(?:[a-z]{{3,15}}\s+){{0,2}}(?:state|country|nation|province|territory)\s+of\s+)?({_ENT}{{2,35}}?)(?:\.|\s*[,;]|\s+and\b|\s+with\b|\s+in\b|\s+as\b|\Z)',
                 clause,
                 re.IGNORECASE,
             )
@@ -270,11 +271,28 @@ def extract_chemical_formula(text: str) -> Optional[Tuple[str, str]]:
     - 'Methane (CH4) is a hydrocarbon'
     Excludes English stop-words from being treated as chemical symbols.
     """
-    m = re.search(r'\b([A-Za-z]{3,})\b[^.!?]*?\b(?:chemical\s+formula|formula)\s*(?:is|:)?\s*([A-Za-z0-9]+)\b', text, re.IGNORECASE)
+    # Pattern 0: 'The (chemical|molecular) formula (of|for) <substance> is <formula>'
+    m0 = re.search(
+        r'\b(?:chemical|molecular)\s+formula\s+(?:of|for)\s+([A-Za-z]{3,})\s+(?:is|:)\s*([A-Za-z0-9]+)\b',
+        text,
+        re.IGNORECASE,
+    )
+    if m0:
+        subj = m0.group(1).lower()
+        form = m0.group(2)
+        if subj not in STOP_FORMULA_WORDS and form.lower() not in STOP_FORMULA_WORDS and len(form) >= 2:
+            return subj, form.upper()
+
+    # Pattern 1: '<substance> ... (chemical|molecular) formula (is|:) <formula>'
+    m = re.search(
+        r'\b([A-Za-z]{3,})\b[^.!?]*?\b(?:(?:chemical|molecular)\s+formula|formula)\s*(?:is|:)?\s*([A-Za-z0-9]+)\b',
+        text,
+        re.IGNORECASE,
+    )
     if m:
         subj = m.group(1).lower()
         form = m.group(2)
-        if form.lower() not in STOP_FORMULA_WORDS and len(form) >= 2:
+        if subj not in STOP_FORMULA_WORDS and form.lower() not in STOP_FORMULA_WORDS and len(form) >= 2:
             return subj, form.upper()
     m2 = re.search(r'\b([A-Za-z]{3,})\s*\(([A-Za-z0-9]{2,10})\)', text)
     if m2:
@@ -1054,9 +1072,19 @@ class Pillar1RetrievalEngine:
                 ev_combined = " ".join(ev_snippets[:3])
                 max_penalty = 0.0
 
+                has_deterministic_support = any(
+                    str(getattr(e, "evaluation_source", "")).startswith("deterministic_")
+                    and (getattr(e, "entailment_prob", None) or 0.0) >= 0.90
+                    for e in rel_for_claim
+                )
+
                 num_status, num_penalty, _ = self.numeric_checker.check_consistency(claim, ev_combined)
                 if num_status in (NumericUnitStatus.NUMERIC_CONFLICT, NumericUnitStatus.SCALE_CONFLICT, NumericUnitStatus.UNIT_CONFLICT):
-                    max_penalty = max(max_penalty, num_penalty)
+                    # Do not let a heuristic dimensionless number mismatch (0.75/0.88)
+                    # overwrite a deterministic rule match verified directly against evidence.
+                    is_dimensionless_heuristic = num_penalty in (0.75, 0.88)
+                    if not (has_deterministic_support and is_dimensionless_heuristic):
+                        max_penalty = max(max_penalty, num_penalty)
 
                 # Run polarity/negation per snippet to avoid cross-snippet false reversals
                 for snip in ev_snippets[:3]:

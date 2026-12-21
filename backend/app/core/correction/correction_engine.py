@@ -156,45 +156,54 @@ class HallucinationCorrectionEngine:
             val_from = unit_res.get("val_from")
             unit_from = unit_res.get("unit_from")
             unit_to = unit_res.get("unit_to")
-            # Calculate correct target value
-            from app.core.verification.unit_verifier import to_si_quantity
-            _, si_val = to_si_quantity(val_from, unit_from)
+            # Calculate correct target value in unit_to across all supported dimensions
+            dim_from, si_val = to_si_quantity(val_from, unit_from)
+            dim_to, unit_to_si = to_si_quantity(1.0, unit_to)
+            expected_target = None
             if si_val is not None:
-                # Convert SI to unit_to
-                if unit_to.lower() in ("celsius", "degrees celsius", "°c", "deg c"):
+                ut_low = unit_to.lower().strip()
+                if ut_low in ("celsius", "degrees celsius", "degree celsius", "°c", "deg c"):
                     expected_target = si_val - 273.15
-                elif unit_to.lower() in ("fahrenheit", "degrees fahrenheit", "°f", "deg f"):
+                elif ut_low in ("fahrenheit", "degrees fahrenheit", "degree fahrenheit", "°f", "deg f"):
                     expected_target = (si_val - 273.15) * 1.8 + 32.0
-                elif unit_to.lower() in ("kelvin", "k"):
+                elif ut_low in ("kelvin", "k"):
                     expected_target = si_val
-                elif unit_to.lower() == "km/s":
-                    expected_target = si_val / 1000.0
-                elif unit_to.lower() == "m/s":
-                    expected_target = si_val
-                else:
-                    expected_target = claimed_v
+                elif dim_from == dim_to and unit_to_si and unit_to_si > 0:
+                    expected_target = si_val / unit_to_si
 
-                corrected_text = re.sub(
-                    rf"\b{re.escape(str(claimed_v))}\b",
-                    str(round(expected_target, 3) if not float(expected_target).is_integer() else int(expected_target)),
-                    original_response,
+            if expected_target is not None:
+                exp_val_rounded = round(expected_target, 4)
+                exp_str = str(int(round(exp_val_rounded))) if abs(exp_val_rounded - round(exp_val_rounded)) < 1e-6 else f"{exp_val_rounded:g}"
+                # Adjust simple plural unit noun when target value equals 1 (e.g. "1 meters" -> "1 meter")
+                target_unit_display = unit_to
+                if exp_str == "1" and unit_to.lower() in ("meters", "metres", "kilometers", "kilometres", "centimeters", "centimetres", "millimeters", "millimetres", "miles", "seconds", "minutes", "hours", "days", "years", "grams", "kilograms", "milligrams", "pounds"):
+                    target_unit_display = unit_to[:-1]
+                # Replace only the RHS claimed value+unit after =/equals/is (preserves LHS values like "1 hour")
+                rhs_pat = re.compile(
+                    rf"(?i)(=\s*|equals\s+|is\s+equal\s+to\s+|is\s+)(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*{re.escape(unit_to)}\b"
                 )
-                return {
-                    "status": "candidate_generated",
-                    "state": CorrectionState.CORRECTION_GENERATED.value,
-                    "original_text": original_response,
-                    "corrected_text": corrected_text,
-                    "method": "symbolic_unit",
-                    "reason": f"Unit conversion statement corrected: {unit_res.get('explanation')}",
-                    "supporting_evidence": [
-                        {
-                            "source": "Unit Conversion Engine",
-                            "snippet": f"Expected {expected_target} {unit_to}",
-                            "score": 1.0,
-                        }
-                    ],
-                    "confidence": 1.0,
-                }
+                if rhs_pat.search(original_response):
+                    corrected_text = rhs_pat.sub(lambda m: f"{m.group(1)}{exp_str} {target_unit_display}", original_response, count=1)
+                else:
+                    claimed_tok = str(int(claimed_v)) if float(claimed_v).is_integer() else str(claimed_v)
+                    corrected_text = re.sub(rf"\b{re.escape(claimed_tok)}\b", exp_str, original_response, count=1)
+                if corrected_text != original_response:
+                    return {
+                        "status": "candidate_generated",
+                        "state": CorrectionState.CORRECTION_GENERATED.value,
+                        "original_text": original_response,
+                        "corrected_text": corrected_text,
+                        "method": "symbolic_unit",
+                        "reason": f"Unit conversion statement corrected: {unit_res.get('explanation')}",
+                        "supporting_evidence": [
+                            {
+                                "source": "Unit Conversion Engine",
+                                "snippet": f"Expected {exp_str} {target_unit_display}",
+                                "score": 1.0,
+                            }
+                        ],
+                        "confidence": 1.0,
+                    }
 
         # 1C. Explicit Unit and Quantity Verification against Evidence
         num_unit_pattern = re.compile(
@@ -217,6 +226,10 @@ class HallucinationCorrectionEngine:
                     ev_num_str = ev_match.group(1)
                     ev_unit_str = ev_match.group(2).strip()
                     val_ev = float(ev_num_str.replace(",", ""))
+                    dim_orig, _ = to_si_quantity(val_orig, unit_str)
+                    dim_ev, _ = to_si_quantity(val_ev, ev_unit_str)
+                    if not dim_orig or not dim_ev or dim_orig != dim_ev:
+                        continue
 
                     # Check scientific equivalence before modifying
                     if are_quantities_equivalent(val_orig, unit_str, val_ev, ev_unit_str):
@@ -284,6 +297,42 @@ class HallucinationCorrectionEngine:
                 snippet_lower = snippet.lower()
                 if any(kw in snippet_lower for kw in substantive_keywords):
                     valid_evidence_passages.append(snippet)
+
+        # Factual pattern 0: Chemical formula claims (deterministic evidence-grounded repair)
+        from app.core.engine.pillar1_retrieval import extract_chemical_formula
+        orig_chem = extract_chemical_formula(original_response)
+        if orig_chem:
+            chem_subj, wrong_formula = orig_chem
+            for passage in valid_evidence_passages:
+                ev_chem = extract_chemical_formula(passage)
+                if ev_chem and ev_chem[0] == chem_subj and ev_chem[1] != wrong_formula:
+                    # Recover original-case formula token from evidence passage (e.g. H2O)
+                    m_case = re.search(rf"\b{re.escape(ev_chem[1])}\b", passage, re.IGNORECASE)
+                    true_formula_str = m_case.group(0) if m_case else ev_chem[1]
+                    corrected_text = re.sub(
+                        rf"\b{re.escape(wrong_formula)}\b",
+                        true_formula_str,
+                        original_response,
+                        count=1,
+                        flags=re.IGNORECASE,
+                    )
+                    if corrected_text != original_response:
+                        return {
+                            "status": "candidate_generated",
+                            "state": CorrectionState.CORRECTION_GENERATED.value,
+                            "original_text": original_response,
+                            "corrected_text": corrected_text,
+                            "method": "evidence_grounded",
+                            "reason": f"Chemical formula corrected using verified reference evidence: '{passage[:120]}...'",
+                            "supporting_evidence": [
+                                {
+                                    "source": "Encyclopedic Reference Evidence",
+                                    "snippet": passage,
+                                    "score": 0.95,
+                                }
+                            ],
+                            "confidence": 0.95,
+                        }
 
         # Factual pattern 1: Capital city questions / claims
         q_lower = query.lower() if query else ""
@@ -440,9 +489,9 @@ class HallucinationCorrectionEngine:
         """Generate structured 9-point explainable AI diagnosis for DETECT -> EXPLAIN stage."""
         fe_val = p1_score if p1_score is not None else overall_h_score
 
-        if fe_val >= 0.50:
+        if fe_val >= 0.70:
             classification = "FACTUAL_CONTRADICTION"
-        elif not retrieved_evidence:
+        elif fe_val >= 0.50 or not retrieved_evidence:
             classification = "INSUFFICIENT_EVIDENCE"
         elif overall_h_score <= 0.35:
             classification = "VERIFIED"
@@ -521,13 +570,53 @@ class HallucinationCorrectionEngine:
             p3_details=p3_details,
         )
 
-        candidate = self.generate_candidate(
-            query=query,
-            original_response=original_response,
-            retrieved_evidence=retrieved_evidence,
-            sentence_scores=sentence_scores,
-            overall_h_score=overall_h_score,
-        )
+        candidate = None
+        if sentence_scores and len(sentence_scores) >= 2:
+            flagged_sents = [s for s in sentence_scores if float(s.get("score", 0.0)) >= 0.35 and (s.get("text") or "").strip()]
+            if flagged_sents:
+                repaired_text = original_response
+                repaired_methods: List[str] = []
+                repaired_reasons: List[str] = []
+                repaired_evidence: List[Dict[str, Any]] = []
+                repaired_count = 0
+                for s_info in flagged_sents:
+                    s_text = (s_info.get("text") or "").strip()
+                    s_score = float(s_info.get("score", 0.0))
+                    s_cand = self.generate_candidate(
+                        query="",
+                        original_response=s_text,
+                        retrieved_evidence=retrieved_evidence,
+                        sentence_scores=[{"sentence_index": 0, "text": s_text, "score": s_score}],
+                        overall_h_score=s_score,
+                    )
+                    if s_cand.get("status") == "candidate_generated" and s_cand.get("corrected_text"):
+                        s_corr = s_cand["corrected_text"].strip()
+                        if s_corr and s_corr != s_text and s_text in repaired_text:
+                            repaired_text = repaired_text.replace(s_text, s_corr, 1)
+                            repaired_count += 1
+                            repaired_methods.append(str(s_cand.get("method", "evidence_grounded")))
+                            repaired_reasons.append(str(s_cand.get("reason", "")))
+                            repaired_evidence.extend(s_cand.get("supporting_evidence", []))
+                if repaired_count > 0 and repaired_text != original_response:
+                    candidate = {
+                        "status": "candidate_generated",
+                        "state": CorrectionState.CORRECTION_GENERATED.value,
+                        "original_text": original_response,
+                        "corrected_text": repaired_text,
+                        "method": repaired_methods[0] if len(set(repaired_methods)) == 1 else "multi_sentence_repair",
+                        "reason": f"Repaired {repaired_count}/{len(flagged_sents)} flagged sentence(s) while preserving verified sentences. " + " ".join(repaired_reasons[:2]),
+                        "supporting_evidence": repaired_evidence[:4],
+                        "confidence": 0.92,
+                    }
+
+        if candidate is None:
+            candidate = self.generate_candidate(
+                query=query,
+                original_response=original_response,
+                retrieved_evidence=retrieved_evidence,
+                sentence_scores=sentence_scores,
+                overall_h_score=overall_h_score,
+            )
 
         cand_status = candidate.get("status")
 

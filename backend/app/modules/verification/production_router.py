@@ -369,10 +369,25 @@ async def _execute_analysis(payload: AnalysisRequest, request: Request, response
         fusion_mode_str = "FULL_THREE_PILLAR" if is_full_analysis else "PARTIAL_RENORMALIZED"
 
         if is_full_analysis:
-            decomp_explanation = (
-                f"Full 3-Pillar weighted fusion ({p2_mode}, {p3_mode}): H = 0.45*P1 + 0.30*P2 + 0.25*P3 = "
-                f"{c_p1:.4f} + {c_p2 or 0.0:.4f} + {c_p3 or 0.0:.4f} = {overall_h:.4f} ({overall_h * 100:.2f}%)."
-            )
+            raw_weighted_sum = w_alpha * fe_val + w_beta * cg_val + w_gamma * cf_val
+            if abs(raw_weighted_sum - overall_h) > 0.02 and fe_val >= 0.70:
+                decomp_explanation = (
+                    f"Full 3-Pillar fusion with Pillar 1 contradiction veto ({p2_mode}, {p3_mode}): "
+                    f"weighted sum ({w_alpha:.2f}*P1 + {w_beta:.2f}*P2 + {w_gamma:.2f}*P3 = {raw_weighted_sum:.4f}) "
+                    f"overridden by high factual contradiction FE={fe_val:.4f}, yielding H = {overall_h:.4f} ({overall_h * 100:.2f}%)."
+                )
+            elif abs(raw_weighted_sum - overall_h) > 0.02:
+                decomp_explanation = (
+                    f"Full 3-Pillar adaptive fusion ({p2_mode}, {p3_mode}): "
+                    f"weighted sum ({w_alpha:.2f}*P1 + {w_beta:.2f}*P2 + {w_gamma:.2f}*P3 = {raw_weighted_sum:.4f}) "
+                    f"adjusted by fusion safety/uncertainty rule to H = {overall_h:.4f} ({overall_h * 100:.2f}%)."
+                )
+            else:
+                decomp_explanation = (
+                    f"Full 3-Pillar adaptive weighted fusion ({p2_mode}, {p3_mode}): "
+                    f"H = {w_alpha:.2f}*P1 + {w_beta:.2f}*P2 + {w_gamma:.2f}*P3 = "
+                    f"{c_p1:.4f} + {c_p2 or 0.0:.4f} + {c_p3 or 0.0:.4f} = {overall_h:.4f} ({overall_h * 100:.2f}%)."
+                )
         else:
             missing_desc = "; ".join(missing_pillars)
             decomp_explanation = (
@@ -403,12 +418,13 @@ async def _execute_analysis(payload: AnalysisRequest, request: Request, response
             explanation=decomp_explanation,
         )
 
-        # 4. Token Localization Heatmap
+        # 4. Token Localization Heatmap (preserve per-sentence scores on multi-sentence inputs)
+        per_sent_scores = [float(s.hallucination_score) for s in report.sentence_analyses] if report.sentence_analyses else [overall_h]
         with timer.stage("token_localization"):
             annotations, _ = _localization_engine.localize_tokens(
                 response_text=response_text,
                 overall_h_score=overall_h,
-                sentence_scores=[overall_h],
+                sentence_scores=per_sent_scores,
             )
         loc_m = timer.measurements.get("token_localization")
         localization_ms = loc_m.duration_ms if loc_m else 0.0
@@ -456,10 +472,11 @@ async def _execute_analysis(payload: AnalysisRequest, request: Request, response
                     risk_level_str = "NEEDS_VERIFICATION"
 
         heatmap_items = []
+        apply_overall_floor = len(annotations) == 1
         for ann in annotations:
             raw_s = float(ann["risk_score"])
-            eff_s = max(raw_s, overall_h) if (fe_val >= 0.70 or overall_h > 0.50) else raw_s
-            tier = "LIKELY_HALLUCINATED" if eff_s >= 0.50 else ("NEEDS_VERIFICATION" if eff_s >= 0.30 else "VERIFIED")
+            eff_s = max(raw_s, overall_h) if (apply_overall_floor and (fe_val >= 0.70 or overall_h > 0.50)) else raw_s
+            tier = "LIKELY_HALLUCINATED" if eff_s > 0.50 else ("NEEDS_VERIFICATION" if eff_s >= 0.30 else "VERIFIED")
             color = "#EF4444" if tier == "LIKELY_HALLUCINATED" else ("#F59E0B" if tier == "NEEDS_VERIFICATION" else "#10B981")
             heatmap_items.append(
                 TokenHeatmapItem(
