@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
-from app.core.config import settings
+from app.core.config import get_deprecated_model_warning, settings
 from app.core.exceptions import (
     AuthenticationError,
     ConflictError,
@@ -86,6 +86,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         host=settings.HOST,
     )
     logger.info("[HalluciSense] application process started")
+    dep_warning = get_deprecated_model_warning(settings.DEFAULT_LLM_MODEL)
+    if dep_warning:
+        logger.warning(
+            "deprecated_llm_model_configured",
+            model=settings.DEFAULT_LLM_MODEL,
+            warning=dep_warning,
+        )
     # Optimize PyTorch CPU threading only if torch is already loaded (avoid eager ~200 MB import)
     import sys
     if "torch" in sys.modules:

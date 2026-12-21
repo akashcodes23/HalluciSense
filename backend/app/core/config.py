@@ -14,6 +14,21 @@ logger = logging.getLogger(__name__)
 _DEV_SECRET_PLACEHOLDER = "dev-secret-key-change-in-production-must-be-32-chars"
 _DEV_DEFAULT_ORIGINS = ["http://localhost:3000"]
 
+DEPRECATED_LLM_MODELS: dict[str, str] = {
+    "gemini-1.5-flash": "deprecated; migrate to gemini-3.8-flash",
+    "gemini-1.5-pro": "deprecated; migrate to gemini-3.8-flash or gemini-2.5-pro",
+    "gemini-2.0-flash": "shut down on 2026-06-01; migrate to gemini-3.8-flash",
+    "gemini-2.0-flash-lite": "shut down on 2026-06-01; migrate to gemini-3.5-flash-lite",
+    "gemini-2.5-flash": "deprecated on 2026-12-01 (auto-routes to gemini-3.5-flash-lite); migrate to gemini-3.8-flash",
+    "gemini-3.6-flash": "restricted for new/inactive projects and scheduled for shutdown on 2027-01-28; migrate to gemini-3.8-flash",
+}
+
+
+def get_deprecated_model_warning(model_name: str) -> Optional[str]:
+    """Return a deprecation warning message if model_name is deprecated/scheduled for shutdown."""
+    key = (model_name or "").strip().lower()
+    return DEPRECATED_LLM_MODELS.get(key)
+
 
 def _normalize_and_validate_origin(origin: str) -> Optional[str]:
     """Normalize and validate an HTTP/HTTPS CORS origin (scheme://host[:port])."""
@@ -184,7 +199,7 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     DEFAULT_LLM_PROVIDER: str = "gemini"
-    DEFAULT_LLM_MODEL: str = "gemini-3.6-flash"
+    DEFAULT_LLM_MODEL: str = "gemini-3.8-flash"
 
     # ── Rate Limiting ─────────────────────────────────────────────────────────
     RATE_LIMIT_PER_MINUTE: int = 100
