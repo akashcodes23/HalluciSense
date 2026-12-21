@@ -409,11 +409,13 @@ class ScientificClaimReasoner:
             return 0.10, f"Entity mismatch: Does not address {claim_subj}"
 
         if sro.domain == "geography" and sro.relation == "capital_of":
-            # Reject transportation infrastructure, expressways, railways, airports, elections, or sports
+            # Reject transportation infrastructure, expressways, railways, airports, elections, sports,
+            # or non-political senses of "capital".
             if any(term in title_lower or term in snip_lower[:120] for term in (
-                "expressway", "highway", "railway", "train", "airport", "election", "authority elections", "stadium"
+                "expressway", "highway", "railway", "train", "airport", "election", "authority elections", "stadium",
+                "capital punishment", "venture capital", "capital gain", "capital expenditure",
             )):
-                return 0.10, "Rejected: Transportation infrastructure or election article, not political capital grounding"
+                return 0.10, "Rejected: Non-political capital sense or infrastructure/election article, not geopolitical capital grounding"
 
             target_entity = sro.obj.lower()
             snip_words = set(re.findall(r'\b[a-z0-9-]+\b', snip_lower))

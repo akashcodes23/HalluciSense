@@ -49,14 +49,14 @@ MOLAR_MASS_TO_KG_PER_MOL = {
 }
 
 RECOGNIZED_UNITS_REGEX = (
-    r"(?:degrees?\s+Celsius|degrees?\s+Fahrenheit|°C|°F|deg\s*C|deg\s*F|Kelvin|K|"
-    r"m[⋅·]s[−-]1|meters?\s+per\s+second|metres?\s+per\s+second|m/s|km/s|km/h|mph|"
-    r"g/mol|g[⋅·]mol[−-]1|gmol-1|kg/mol|grams?\s+per\s+mole|gram\s+per\s+mole|"
-    r"km|m|cm|mm|miles?|meters?|metres?|kilometers?|kilometres?|"
-    r"kg|g|mg|pounds?|lbs?|grams?|kilograms?|"
-    r"seconds?|secs?|s|minutes?|mins?|min|hours?|hrs?|h|days?|years?|"
-    r"Hz|kHz|MHz|GHz|"
-    r"J|kJ|MJ|calories?|kcal|watts?|W|kW|MW)"
+    r"(?:degrees?\s+Celsius|degrees?\s+Fahrenheit|deg\s*C|deg\s*F|°C|°F|Kelvin|"
+    r"meters?\s+per\s+second|metres?\s+per\s+second|m[⋅·]s[−-]1|m/s|km/s|km/h|mph|"
+    r"grams?\s+per\s+mole|g[⋅·]mol[−-]1|gmol-1|g/mol|kg/mol|"
+    r"centimeters?|centimetres?|millimeters?|millimetres?|kilometers?|kilometres?|meters?|metres?|miles?|km|cm|mm|m|"
+    r"kilograms?|grams?|pounds?|lbs?|kg|mg|g|"
+    r"seconds?|minutes?|hours?|secs?|mins?|hrs?|days?|years?|sec|min|hr|s|h|"
+    r"GHz|MHz|kHz|Hz|K|"
+    r"calories?|kcal|watts?|MJ|kJ|MW|kW|J|W)\b"
 )
 
 
@@ -130,18 +130,41 @@ def are_quantities_equivalent(
     return is_equiv
 
 
+_CARDINAL_NUM_WORDS = {
+    "one": 1.0,
+    "two": 2.0,
+    "three": 3.0,
+    "four": 4.0,
+    "five": 5.0,
+    "six": 6.0,
+    "seven": 7.0,
+    "eight": 8.0,
+    "nine": 9.0,
+    "ten": 10.0,
+}
+
+_UNIT_NUM_REGEX = r"(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)"
+
+
+def _parse_unit_number(raw: str) -> float:
+    low = raw.strip().lower()
+    if low in _CARDINAL_NUM_WORDS:
+        return _CARDINAL_NUM_WORDS[low]
+    return float(low)
+
+
 def evaluate_unit_claim(claim_text: str) -> Optional[Dict[str, Any]]:
     """Evaluates physical unit conversion statements."""
     pattern = re.compile(
-        rf"(?i)(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*({RECOGNIZED_UNITS_REGEX})\s*(?:=|equals|is|is equal to)\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*({RECOGNIZED_UNITS_REGEX})"
+        rf"(?i)\b({_UNIT_NUM_REGEX})\s*({RECOGNIZED_UNITS_REGEX})\s*(?:=|equals|is\s+equal\s+to|is)\s*({_UNIT_NUM_REGEX})\s*({RECOGNIZED_UNITS_REGEX})"
     )
     m = pattern.search(claim_text.strip())
     if not m:
         return None
 
-    val_from = float(m.group(1))
+    val_from = _parse_unit_number(m.group(1))
     unit_from = m.group(2).strip()
-    val_to = float(m.group(3))
+    val_to = _parse_unit_number(m.group(3))
     unit_to = m.group(4).strip()
 
     dim_from, si_from = to_si_quantity(val_from, unit_from)

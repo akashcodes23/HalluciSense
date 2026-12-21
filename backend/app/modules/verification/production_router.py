@@ -413,8 +413,8 @@ async def _execute_analysis(payload: AnalysisRequest, request: Request, response
         loc_m = timer.measurements.get("token_localization")
         localization_ms = loc_m.duration_ms if loc_m else 0.0
 
-        # Check if factual contradiction is present from P1 or individual sentences
-        if fe_val >= 0.50:
+        # Check if factual contradiction is present from P1 (FE >= 0.70; 0.50 is uninformative prior / INSUFFICIENT_EVIDENCE)
+        if fe_val >= 0.70:
             risk_level_str = "LIKELY_HALLUCINATED"
             root_cause = "FACTUAL_CONTRADICTION"
 
@@ -458,7 +458,7 @@ async def _execute_analysis(payload: AnalysisRequest, request: Request, response
         heatmap_items = []
         for ann in annotations:
             raw_s = float(ann["risk_score"])
-            eff_s = max(raw_s, overall_h) if (fe_val >= 0.50 or overall_h >= 0.50) else raw_s
+            eff_s = max(raw_s, overall_h) if (fe_val >= 0.70 or overall_h > 0.50) else raw_s
             tier = "LIKELY_HALLUCINATED" if eff_s >= 0.50 else ("NEEDS_VERIFICATION" if eff_s >= 0.30 else "VERIFIED")
             color = "#EF4444" if tier == "LIKELY_HALLUCINATED" else ("#F59E0B" if tier == "NEEDS_VERIFICATION" else "#10B981")
             heatmap_items.append(
@@ -500,6 +500,7 @@ async def _execute_analysis(payload: AnalysisRequest, request: Request, response
             snippet_str = str(p_dict.get("snippet", p_dict.get("text", ""))).strip()
             if not snippet_str:
                 continue
+            ev_url = p_dict.get("source_url") or p_dict.get("url")
             evidence_items.append(
                 EvidenceItem(
                     id=str(p_dict.get("id", f"ev_{idx+1}")),
@@ -507,6 +508,17 @@ async def _execute_analysis(payload: AnalysisRequest, request: Request, response
                     snippet=snippet_str,
                     score=float(p_dict.get("similarity_score", p_dict.get("score", 0.5))),
                     source=str(p_dict.get("source_name", "Wikipedia / BM25+Dense Index")),
+                    url=ev_url,
+                    source_url=ev_url,
+                    retrieval_query=p_dict.get("retrieval_query"),
+                    claim_subject=p_dict.get("claim_subject"),
+                    claim_relation=p_dict.get("claim_relation"),
+                    claim_object=p_dict.get("claim_object"),
+                    relevance_score=p_dict.get("relevance_score"),
+                    entailment_prob=p_dict.get("entailment_prob"),
+                    contradiction_prob=p_dict.get("contradiction_prob"),
+                    neutral_prob=p_dict.get("neutral_prob"),
+                    evaluation_source=p_dict.get("evaluation_source") or "neural_deberta_nli",
                 )
             )
 
