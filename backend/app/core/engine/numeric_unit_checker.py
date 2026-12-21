@@ -109,6 +109,7 @@ class NumericUnitChecker:
     def extract_quantities(self, text: str) -> List[ExtractedQuantity]:
         """Extracts numbers, scientific notations, multiplier words, and units from text."""
         quantities: List[ExtractedQuantity] = []
+        matched_spans: List[Tuple[int, int]] = []
 
         # 1. Scientific notation with unicode exponents: e.g., 3×10⁸, 9.11×10⁻³¹, 6.626×10⁻³⁴
         sci_pattern = r"([+-]?\d+(?:\.\d+)?)\s*(?:[×x*]|\\times)?\s*10\s*(?:\^|\*\*)?\s*([+-]?[\d⁻¹²³⁴⁵⁶⁷⁸⁹⁰]+)"
@@ -137,6 +138,7 @@ class NumericUnitChecker:
                         canonical_unit=UNIT_MAP.get(unit.lower(), unit.lower()) if unit else None,
                     )
                 )
+                matched_spans.append((match.start(), match.end()))
             except Exception:
                 pass
 
@@ -159,20 +161,29 @@ class NumericUnitChecker:
                         canonical_unit=UNIT_MAP.get(unit.lower(), unit.lower()) if unit else None,
                     )
                 )
+                matched_spans.append((match.start(), match.end()))
             except Exception:
                 pass
 
-        # 3. Standard decimal / integer (with optional thousands commas) with trailing unit or standalone
-        std_pattern = r"(?<!\w)([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([a-zA-Z°μ/·\^²³⁻¹\s]{1,30})?"
-        for match in re.finditer(std_pattern, text):
-            val_str = match.group(1).replace(",", "")
-            raw_unit_str = match.group(2) or ""
-            # Avoid re-adding numbers matched by scientific / multiplier regex
-            if any(q.raw_text in match.group(0) or match.group(0) in q.raw_text for q in quantities):
+        # 3. Standard decimal / integer (with optional thousands commas or leading 'minus') with trailing unit or standalone
+        std_pattern = r"(?<!\w)(?:(minus)\s+)?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([a-zA-Z°μ/·\^²³⁻¹\s]{1,30})?"
+        for match in re.finditer(std_pattern, text, flags=re.IGNORECASE):
+            neg_word = match.group(1)
+            val_str = match.group(2).replace(",", "")
+            raw_unit_str = match.group(3) or ""
+            # Avoid re-adding numbers whose character span overlaps scientific / multiplier matches
+            # (never use substring matching, which falsely drops e.g. "46" after seeing "6" earlier).
+            num_start, num_end = match.start(2), match.end(2)
+            if any(not (num_end <= s or num_start >= e) for s, e in matched_spans):
                 continue
             try:
                 val = float(val_str)
+                if neg_word and val > 0:
+                    val = -val
                 unit = self._find_unit(raw_unit_str)
+                # Avoid parsing decade expressions like "1940s" as seconds
+                if unit == "s" and re.match(r"^(?:1\d|20)\d0s\b", match.group(0).strip()):
+                    unit = None
                 quantities.append(
                     ExtractedQuantity(
                         raw_text=match.group(0).strip(),
@@ -188,13 +199,14 @@ class NumericUnitChecker:
         return quantities
 
     def _find_unit(self, text: str) -> Optional[str]:
-        """Match potential unit string against UNIT_MAP."""
+        """Match potential unit string against UNIT_MAP with a word boundary."""
         if not text:
             return None
         text_clean = text.split(",")[0].split(".")[0].strip().lower()
-        # Check longest matching tokens first
+        # Check longest matching tokens first; require non-letter boundary so
+        # e.g. "miles" does not match "m" (meter) and "was" does not match "w" (watt).
         for key in sorted(UNIT_MAP.keys(), key=len, reverse=True):
-            if text_clean.startswith(key):
+            if re.match(rf"^{re.escape(key)}(?![a-zA-Z])", text_clean):
                 return key
         return None
 

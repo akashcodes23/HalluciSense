@@ -754,13 +754,35 @@ class Pillar1RetrievalEngine:
                     else:
                         return 0.98, 0.0, 0.02, "deterministic_aircraft_spec_rule"
 
-        STOP_NOUNS = {"main", "other", "more", "different", "various", "total", "year", "month", "day", "has", "had", "have", "was", "were", "is", "are"}
+        STOP_NOUNS = {
+            "main", "other", "more", "different", "various", "total", "year", "month", "day",
+            "has", "had", "have", "was", "were", "is", "are",
+            # Physical/measurement units are handled by unit_verifier, numeric_unit_checker,
+            # and domain constant rules — never by bare discrete integer matching.
+            "degree", "celsius", "fahrenheit", "kelvin",
+            "meter", "metre", "kilometer", "kilometre", "centimeter", "centimetre",
+            "millimeter", "millimetre", "mile", "foot", "feet", "inch", "yard",
+            "gram", "kilogram", "milligram", "pound", "ounce", "ton", "tonne",
+            "second", "minute", "hour", "week", "percent",
+            "liter", "litre", "milliliter", "millilitre",
+            "joule", "watt", "pascal", "kilopascal", "volt", "ampere", "newton",
+        }
+        INTERVENING_STOPWORDS = {
+            "of", "and", "or", "nor", "each", "every", "per",
+            "in", "for", "to", "from", "with", "by", "between", "among",
+            "than", "that", "which", "who", "as", "at", "on", "into",
+            "is", "are", "was", "were", "be", "been", "being", "has", "have", "had",
+        }
         claim_num_matches = re.finditer(
             r"\b(one|two|three|four|five|six|seven|eight|nine|ten|twin|triple|quad|\d+)\s+([a-zA-Z]{3,})\b",
             claim,
             re.IGNORECASE,
         )
         for m in claim_num_matches:
+            # Skip fractional parts of decimals or negated numbers (e.g. "-273.15 degrees", "minus 273.15 degrees")
+            prefix = claim[max(0, m.start() - 8):m.start()].lower()
+            if prefix.endswith((".", "-", "−")) or re.search(r"\bminus\s+$", prefix):
+                continue
             c_raw_num = m.group(1).lower()
             c_noun = m.group(2).lower().rstrip("s")
             c_val = num_word_map.get(c_raw_num, int(c_raw_num) if c_raw_num.isdigit() else None)
@@ -771,6 +793,20 @@ class Pillar1RetrievalEngine:
                     re.IGNORECASE,
                 )
                 if snip_engine_match:
+                    # Skip snippet decimal/negative fragments or "X pairs of <noun>" counts
+                    s_prefix = item.snippet[max(0, snip_engine_match.start() - 8):snip_engine_match.start()].lower()
+                    if s_prefix.endswith((".", "-", "−")) or re.search(r"\bminus\s+$", s_prefix):
+                        continue
+                    matched_text = snip_engine_match.group(0)
+                    if re.search(r"\bpairs?\s+of\b", matched_text, re.IGNORECASE):
+                        continue
+                    # Skip partitive / conjunctive / clause spans between number and noun
+                    # (e.g. "one of the sister chromatids of each chromosome",
+                    #  "one maternal and one paternal chromosome").
+                    if not re.search(r"[- ]engine(?:d|s)?$", matched_text, re.IGNORECASE):
+                        intervening = re.findall(r"[a-zA-Z]+", matched_text[len(snip_engine_match.group(1)):])[:-1]
+                        if any(tok.lower() in INTERVENING_STOPWORDS for tok in intervening):
+                            continue
                     s_raw_num = snip_engine_match.group(1).lower()
                     s_val = num_word_map.get(s_raw_num, int(s_raw_num) if s_raw_num.isdigit() else None)
                     if s_val is not None:
@@ -1022,9 +1058,12 @@ class Pillar1RetrievalEngine:
                 if num_status in (NumericUnitStatus.NUMERIC_CONFLICT, NumericUnitStatus.SCALE_CONFLICT, NumericUnitStatus.UNIT_CONFLICT):
                     max_penalty = max(max_penalty, num_penalty)
 
-                pol_res = self.negation_detector.analyze(claim, ev_combined)
-                if pol_res.negation_inversion_detected or pol_res.antonym_inversion_detected:
-                    max_penalty = max(max_penalty, pol_res.confidence_penalty)
+                # Run polarity/negation per snippet to avoid cross-snippet false reversals
+                for snip in ev_snippets[:3]:
+                    pol_res = self.negation_detector.analyze(claim, snip)
+                    if pol_res.negation_inversion_detected or pol_res.antonym_inversion_detected:
+                        max_penalty = max(max_penalty, pol_res.confidence_penalty)
+                        break
 
                 for snip in ev_snippets[:3]:
                     caus_res = self.causal_checker.check_inversion(claim, snip)

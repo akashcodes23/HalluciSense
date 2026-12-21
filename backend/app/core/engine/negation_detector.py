@@ -115,7 +115,10 @@ class NegationDetector:
             first_cue = c_cues[0]
             cue_idx = c_lower.find(first_cue)
             pre_cue = c_lower[:cue_idx].strip() if cue_idx != -1 else c_lower
-            subj_words = [w for w in re.findall(r'\b[a-z0-9-]+\b', pre_cue) if w not in {"the", "a", "an", "this", "that", "it", "these", "those", "does", "do", "did", "is", "was", "are", "were", "has", "have", "had"}]
+            post_cue = c_lower[cue_idx + len(first_cue):].strip() if cue_idx != -1 else ""
+            _stop = {"the", "a", "an", "this", "that", "it", "these", "those", "does", "do", "did", "is", "was", "are", "were", "has", "have", "had", "of", "in", "on", "at", "to", "for", "by", "with", "from"}
+            subj_words = [w for w in re.findall(r'\b[a-z0-9-]+\b', pre_cue) if w not in _stop]
+            obj_words = [w for w in re.findall(r'\b[a-z0-9-]+\b', post_cue) if w not in _stop]
             e_words = set(re.findall(r'\b[a-z0-9-]+\b', e_lower))
 
             if subj_words and not any(w in e_words for w in subj_words):
@@ -127,6 +130,18 @@ class NegationDetector:
                     detected_cues=[],
                     confidence_penalty=0.0,
                     explanation="Claim subject is absent from evidence; abstaining from negation penalty.",
+                )
+            # Also require substantive post-cue predicate/object tokens to appear in the same snippet
+            # (prevents 'Berlin is not the capital of France' vs 'Berlin is the capital of Germany' false positives).
+            if obj_words and not all(w in e_words for w in obj_words[:3]):
+                return PolarityAnalysis(
+                    claim_polarity=c_pol,
+                    evidence_polarity=e_pol,
+                    negation_inversion_detected=False,
+                    antonym_inversion_detected=bool(antonym_match),
+                    detected_cues=[],
+                    confidence_penalty=0.0,
+                    explanation="Negated predicate/object is not jointly affirmed in evidence; abstaining from negation penalty.",
                 )
 
             return PolarityAnalysis(
