@@ -293,6 +293,7 @@ def create_application() -> FastAPI:
                 "error_code": err_code,
                 "message": str(exc.detail),
             },
+            headers=exc.headers,
         )
 
     @app.exception_handler(HalluciSenseError)
