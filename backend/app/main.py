@@ -232,10 +232,15 @@ def create_application() -> FastAPI:
     async def request_tracing_middleware(request: Request, call_next):
         request_id = str(uuid.uuid4())
         trace_id = f"TRACE_{uuid.uuid4().hex[:12].upper()}"
+        request.state.request_id = request_id
+        request.state.trace_id = trace_id
         structlog.contextvars.bind_contextvars(request_id=request_id, trace_id=trace_id)
         start = time.perf_counter()
 
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        finally:
+            structlog.contextvars.clear_contextvars()
         duration_ms = (time.perf_counter() - start) * 1000.0
 
         logger.info(
@@ -254,10 +259,10 @@ def create_application() -> FastAPI:
         response.headers["X-Latency-MS"] = f"{duration_ms:.2f}"
         response.headers["traceparent"] = f"00-{uuid.uuid4().hex}-{uuid.uuid4().hex[:16]}-01"
 
-        structlog.contextvars.clear_contextvars()
         return response
 
     # ── Global Exception Handlers ─────────────────────────────────────────────
+    from fastapi.encoders import jsonable_encoder
     from fastapi.exceptions import RequestValidationError
     from fastapi import HTTPException
 
@@ -269,7 +274,7 @@ def create_application() -> FastAPI:
                 "status": "error",
                 "error_code": "VALIDATION_ERROR",
                 "message": "Invalid request payload schema or missing required fields.",
-                "details": exc.errors(),
+                "details": jsonable_encoder(exc.errors()),
             },
         )
 
@@ -304,15 +309,37 @@ def create_application() -> FastAPI:
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
-        logger.error("unhandled_system_exception", error=str(exc))
+        ctx = structlog.contextvars.get_contextvars()
+        request_id = (
+            getattr(request.state, "request_id", None)
+            or ctx.get("request_id")
+            or str(uuid.uuid4())
+        )
+        trace_id = (
+            getattr(request.state, "trace_id", None)
+            or ctx.get("trace_id")
+            or f"TRACE_{uuid.uuid4().hex[:12].upper()}"
+        )
+        logger.error(
+            "unhandled_system_exception",
+            error_type=type(exc).__name__,
+            error=str(exc),
+            method=request.method,
+            path=request.url.path,
+            request_id=request_id,
+            trace_id=trace_id,
+        )
         response = JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={
                 "status": "error",
                 "error_code": "INTERNAL_SERVER_ERROR",
                 "message": "An internal system error occurred during request processing.",
+                "request_id": request_id,
             },
             headers={
+                "X-Request-ID": request_id,
+                "X-Trace-ID": trace_id,
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
                 "Referrer-Policy": "strict-origin-when-cross-origin",
