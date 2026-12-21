@@ -26,6 +26,11 @@ OPENAI_MODEL_MAP = {
 
 GEMINI_MODEL_MAP = {
     "gemini": "gemini-2.5-flash",
+    "gemini-2.5-flash": "gemini-2.5-flash",
+    "gemini-2.5-pro": "gemini-2.5-pro",
+    "gemini-2.0-flash": "gemini-2.0-flash",
+    "gemini-2.0-flash-lite": "gemini-2.0-flash-lite",
+    "gemini-flash-latest": "gemini-flash-latest",
     "gemini-3.1-pro": "gemini-2.5-pro",
     "gemini-3.1-flash": "gemini-2.5-flash",
     "gemini-pro": "gemini-2.5-pro",
@@ -44,7 +49,7 @@ def get_provider(model_slug: str) -> AbstractLLMProvider:
 
     if not model_slug:
         logger.warning("empty_model_slug_provided_defaulting_to_gemini")
-        return GeminiProvider(model_slug="gemini-1.5-flash")
+        return GeminiProvider(model_slug="gemini-2.5-flash")
 
     normalized = model_slug.strip().lower()
     logger.info("provider_factory_resolving", model_slug=model_slug, normalized=normalized)
@@ -73,7 +78,7 @@ def get_provider(model_slug: str) -> AbstractLLMProvider:
         return provider
 
     if "gemini" in normalized:
-        provider = GeminiProvider(model_slug="gemini-1.5-flash")
+        provider = GeminiProvider(model_slug="gemini-2.5-flash")
         logger.info("provider_factory_resolved", provider=provider.provider_name, model=provider.model_slug)
         return provider
 
@@ -94,4 +99,4 @@ def get_provider(model_slug: str) -> AbstractLLMProvider:
 
     # Fallback to Gemini if unknown
     logger.warning("unknown_model_slug_falling_back_to_gemini", model_slug=model_slug)
-    return GeminiProvider(model_slug="gemini-1.5-flash")
+    return GeminiProvider(model_slug="gemini-2.5-flash")
