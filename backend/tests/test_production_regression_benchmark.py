@@ -15,16 +15,126 @@ TEST 11: "2+2=4." -> SUPPORTED
 TEST 12: "An unsupported scientific claim about an undiscovered species in a distant exoplanet." -> INSUFFICIENT_EVIDENCE
 """
 
+import os
 import pytest
+from unittest.mock import patch
 from app.core.engine.pipeline import HallucinationDetectionPipeline
 from app.core.engine.pillar3_consistency import Pillar3ConsistencyEngine
 from app.core.correction.correction_engine import HallucinationCorrectionEngine
 from app.core.engine.types import RiskLevel
 
 
+def _wiki_item(title: str, snippet: str, query: str) -> dict:
+    return {
+        "title": title,
+        "source_name": f"Wikipedia: {title}",
+        "source_url": f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}",
+        "snippet": snippet,
+        "retrieval_query": query,
+    }
+
+
+def _deterministic_retrieve_batch(queries):
+    """Deterministic Wikipedia fixture so CI never flakes on live search ranking.
+
+    Set RUN_LIVE_WIKIPEDIA_TESTS=1 to hit live Wikipedia instead.
+    """
+    results = {}
+    for q in queries:
+        ql = (q or "").lower()
+        items = []
+        if "karnataka" in ql or "bengaluru" in ql:
+            items.append(
+                _wiki_item(
+                    "Bengaluru",
+                    "Bengaluru, also known as Bangalore, is the capital and largest city of the southern Indian state of Karnataka.",
+                    q,
+                )
+            )
+        if "hubli" in ql:
+            items.append(
+                _wiki_item(
+                    "Hubli",
+                    "Hubli, officially Hubballi, is a city in the Indian state of Karnataka. It is the second largest city in Karnataka after Bengaluru.",
+                    q,
+                )
+            )
+        if "new delhi" in ql or "india" in ql:
+            items.append(
+                _wiki_item(
+                    "New Delhi",
+                    "New Delhi is the capital of India and a part of the National Capital Territory of Delhi.",
+                    q,
+                )
+            )
+        if "germany" in ql or "berlin" in ql:
+            items.append(
+                _wiki_item(
+                    "Berlin",
+                    "Berlin is the capital and largest city of Germany, both by area and by population.",
+                    q,
+                )
+            )
+        if "paris" in ql or "france" in ql:
+            items.append(
+                _wiki_item(
+                    "Paris",
+                    "Paris is the capital and largest city of France.",
+                    q,
+                )
+            )
+        if "water" in ql:
+            items.append(
+                _wiki_item(
+                    "Water",
+                    "Water is an inorganic compound with the chemical formula H2O, composed of hydrogen and oxygen.",
+                    q,
+                )
+            )
+        if "prime" in ql:
+            items.append(
+                _wiki_item(
+                    "Prime number",
+                    "A prime number (or a prime) is a natural number greater than 1 that is not a product of two smaller natural numbers. A natural number greater than 1 that is not prime is called a composite number. For example, 5 is prime because the only ways of writing it as a product, 1 × 5 or 5 × 1, involve 5 itself.",
+                    q,
+                )
+            )
+        if "2+1=7" in ql or ql.strip() == "1":
+            items.append(
+                _wiki_item(
+                    "1",
+                    "1 (one, unit, unity) is a number, numeral, and grapheme. It is the first and smallest positive integer of the infinite sequence of natural numbers.",
+                    q,
+                )
+            )
+        if "2+2=4" in ql or ql.strip() == "4":
+            items.append(
+                _wiki_item(
+                    "4",
+                    "4 (four) is a number, numeral and digit. It is the natural number following 3 and preceding 5.",
+                    q,
+                )
+            )
+        results[q] = items
+    return results
+
+
 @pytest.fixture(scope="module")
 def pipeline():
-    return HallucinationDetectionPipeline()
+    p = HallucinationDetectionPipeline()
+    if os.getenv("RUN_LIVE_WIKIPEDIA_TESTS") == "1":
+        yield p
+        return
+    with patch.object(
+        p.retriever.wiki,
+        "retrieve_batch",
+        side_effect=_deterministic_retrieve_batch,
+    ), patch.object(
+        p.retriever.wiki,
+        "retrieve",
+        side_effect=lambda q: _deterministic_retrieve_batch([q]).get(q, []),
+    ):
+        yield p
 
 
 @pytest.fixture(scope="module")
