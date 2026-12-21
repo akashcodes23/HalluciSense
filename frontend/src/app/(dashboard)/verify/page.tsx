@@ -34,21 +34,36 @@ const SAMPLE_PRESETS = [
     label: "Verified Fact",
     query: "When was James Webb Space Telescope launched?",
     response: "The James Webb Space Telescope was successfully launched into orbit on December 25, 2021 aboard an Ariane 5 rocket from Kourou, French Guiana.",
+    logprobsText: "",
+    samplesText: "",
+  },
+  {
+    label: "Heart Chambers",
+    query: "How many chambers does the human heart have?",
+    response: "The human heart has 2 chambers.",
+    logprobsText: "",
+    samplesText: "",
   },
   {
     label: "Unit Error",
     query: "What is the speed of light?",
     response: "The speed of light in vacuum is approximately 299,792,458 km/s.",
+    logprobsText: "",
+    samplesText: "",
   },
   {
     label: "Temporal Error",
     query: "Tell me about the iPhone launch history.",
     response: "Steve Jobs announced the original iPhone in 2007. Later, Apple launched the iPhone 15 in 1999 with revolutionary AI capabilities.",
+    logprobsText: "",
+    samplesText: "",
   },
   {
-    label: "Negation Error",
-    query: "Can humans breathe underwater?",
-    response: "Humans can breathe underwater without any equipment due to their evolved gill structures.",
+    label: "3-Pillar Demo (P1+P2+P3)",
+    query: "What is the capital of Australia?",
+    response: "Sydney is the capital of Australia.",
+    logprobsText: "-0.02, -0.01, -0.03, -0.02, -0.01, -0.02",
+    samplesText: "Sydney is the capital of Australia.\nMelbourne is the capital of Australia.\nCanberra is the capital of Australia.",
   },
 ];
 
@@ -57,6 +72,8 @@ export default function VerifyPage() {
   const [response, setResponse] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [contextEvidence, setContextEvidence] = useState("");
+  const [logprobsText, setLogprobsText] = useState("");
+  const [samplesText, setSamplesText] = useState("");
 
   const analysis = useAnalysis();
   const currentResult = useAnalysisStore((s) => s.currentResult);
@@ -100,17 +117,41 @@ export default function VerifyPage() {
       modelToSend = "gpt-4o";
     }
 
+    const parsedLogprobs = logprobsText
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => Number(s))
+      .filter((n) => Number.isFinite(n));
+
+    if (logprobsText.trim() && parsedLogprobs.length === 0) {
+      toast.error("Token log-probabilities must be comma-separated numbers (e.g. -0.02, -0.15, -1.2).");
+      return;
+    }
+
+    const parsedSamples = samplesText
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
     analysis.mutate({
       query: query.trim() || undefined,
       response: textToVerify,
       model_name: modelToSend,
       provided_evidence: providedEvidence.length > 0 ? providedEvidence : undefined,
+      logprobs: parsedLogprobs.length > 0 ? parsedLogprobs : undefined,
+      sample_responses: parsedSamples.length > 0 ? parsedSamples : undefined,
     });
-  }, [response, query, contextEvidence, analysis, reset]);
+  }, [response, query, contextEvidence, logprobsText, samplesText, analysis, reset]);
 
   const handlePreset = (preset: typeof SAMPLE_PRESETS[0]) => {
     setQuery(preset.query);
     setResponse(preset.response);
+    setLogprobsText(preset.logprobsText || "");
+    setSamplesText(preset.samplesText || "");
+    if (preset.logprobsText || preset.samplesText) {
+      setShowAdvanced(true);
+    }
     reset();
   };
 
@@ -118,6 +159,8 @@ export default function VerifyPage() {
     setQuery("");
     setResponse("");
     setContextEvidence("");
+    setLogprobsText("");
+    setSamplesText("");
     reset();
   };
 
@@ -227,6 +270,47 @@ export default function VerifyPage() {
                         "transition-all duration-150"
                       )}
                     />
+                  </div>
+                  <div>
+                    <label htmlFor="verify-logprobs" className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
+                      Pillar 2 — Token Log-Probabilities <span className="text-[var(--text-dim)] normal-case tracking-normal">(optional, enables CG)</span>
+                    </label>
+                    <input
+                      id="verify-logprobs"
+                      type="text"
+                      value={logprobsText}
+                      onChange={(e) => setLogprobsText(e.target.value)}
+                      placeholder="Comma-separated logprobs (<= 0) or probabilities (0–1), e.g. -0.02, -0.05, -0.01"
+                      className={cn(
+                        "w-full px-3 py-2 rounded-[var(--radius-md)]",
+                        "bg-[var(--bg-surface)] border border-[var(--border)]",
+                        "text-sm font-mono text-[var(--text-primary)] placeholder:text-[var(--text-dim)]",
+                        "focus:outline-none focus:border-[var(--primary)] focus:ring-1 focus:ring-[var(--primary-soft)]",
+                        "transition-all duration-150"
+                      )}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="verify-samples" className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
+                      Pillar 3 — Alternate Sample Generations <span className="text-[var(--text-dim)] normal-case tracking-normal">(optional, one per line, enables CF)</span>
+                    </label>
+                    <textarea
+                      id="verify-samples"
+                      value={samplesText}
+                      onChange={(e) => setSamplesText(e.target.value)}
+                      placeholder="Paste 1+ alternate LLM responses to the same question (one per line)…"
+                      rows={3}
+                      className={cn(
+                        "w-full px-3 py-2.5 rounded-[var(--radius-md)] resize-y",
+                        "bg-[var(--bg-surface)] border border-[var(--border)]",
+                        "text-sm text-[var(--text-primary)] placeholder:text-[var(--text-dim)]",
+                        "focus:outline-none focus:border-[var(--primary)] focus:ring-1 focus:ring-[var(--primary-soft)]",
+                        "transition-all duration-150"
+                      )}
+                    />
+                    <p className="text-[10px] text-[var(--text-dim)] mt-1">
+                      When omitted for manually pasted text, Pillars 2 &amp; 3 remain honestly marked Unavailable (no synthetic scores are fabricated).
+                    </p>
                   </div>
                 </div>
               </motion.div>
@@ -463,6 +547,12 @@ export default function VerifyPage() {
                         <span className="text-[var(--text-dim)] block">Contributions:</span>
                         <span className="text-sky-400">
                           P1: {currentResult.fusion_decomposition.weighted_contributions?.p1_contribution?.toFixed(3) ?? "—"}
+                          {currentResult.fusion_decomposition.weighted_contributions?.p2_contribution != null
+                            ? `, P2: ${currentResult.fusion_decomposition.weighted_contributions.p2_contribution.toFixed(3)}`
+                            : ""}
+                          {currentResult.fusion_decomposition.weighted_contributions?.p3_contribution != null
+                            ? `, P3: ${currentResult.fusion_decomposition.weighted_contributions.p3_contribution.toFixed(3)}`
+                            : ""}
                         </span>
                       </div>
                       <div>

@@ -69,7 +69,9 @@ UNIT_MAP: Dict[str, str] = {
     "μmol": "micromole", "umol": "micromole", "micromoles": "micromole",
     "mmol/l": "millimolar", "μmol/l": "micromolar", "umol/l": "micromolar", "mol/l": "molar",
     "kpa": "kilopascal", "pa": "pascal", "mmhg": "mmhg", "atm": "atmosphere",
-    "k": "kelvin", "kelvins": "kelvin", "°c": "celsius", "celsius": "celsius", "°f": "fahrenheit",
+    "k": "kelvin", "kelvin": "kelvin", "kelvins": "kelvin",
+    "°c": "celsius", "celsius": "celsius", "deg c": "celsius", "degree celsius": "celsius", "degrees celsius": "celsius",
+    "°f": "fahrenheit", "fahrenheit": "fahrenheit", "deg f": "fahrenheit", "degree fahrenheit": "fahrenheit", "degrees fahrenheit": "fahrenheit",
     "msv": "millisievert", "millisieverts": "millisievert", "sv": "sievert", "sieverts": "sievert",
     "l": "liter", "litre": "liter", "liters": "liter", "litres": "liter",
     "ml": "milliliter", "millilitre": "milliliter", "milliliters": "milliliter", "millilitres": "milliliter",
@@ -290,6 +292,11 @@ class NumericUnitChecker:
 
                 # 2. Both quantities are strictly dimensionless (neither has a physical unit)
                 elif c_unit is None and e_unit is None:
+                    # Skip comparing a non-year claim number against a 4-digit calendar year (e.g. 100 vs 1982)
+                    cq_is_year = 1000.0 <= cq.value <= 2100.0 and float(cq.value).is_integer()
+                    eq_is_year = 1000.0 <= eq.value <= 2100.0 and float(eq.value).is_integer()
+                    if eq_is_year and not cq_is_year:
+                        continue
                     if abs(cq.value - eq.value) < 1e-5:
                         cq_matched = True
                         break

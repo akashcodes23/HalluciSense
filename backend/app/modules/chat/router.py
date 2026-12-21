@@ -257,6 +257,136 @@ async def closed_loop_chat(
     )
 
 
+def _resolve_chat_model(model_name: Optional[str], settings) -> str:
+    """Resolve UI placeholders like 'default' to a valid configured provider model."""
+    has_gemini = bool(getattr(settings, "GEMINI_API_KEY", ""))
+    has_openai = bool(getattr(settings, "OPENAI_API_KEY", ""))
+    raw = (model_name or "").strip()
+    low = raw.lower()
+    default_llm = getattr(settings, "DEFAULT_LLM_MODEL", "gemini-2.5-flash")
+    if not default_llm or default_llm.lower() == "default" or "1.5" in default_llm:
+        default_llm = "gemini-2.5-flash"
+
+    if not raw or low == "default":
+        if has_gemini:
+            return default_llm
+        if has_openai:
+            return "gpt-4o-mini"
+        return default_llm
+
+    if ("gpt" in low or "openai" in low) and not has_openai and has_gemini:
+        return default_llm
+    if "gemini" in low and not has_gemini and has_openai:
+        return "gpt-4o-mini"
+    return raw
+
+
+def _generate_wikipedia_grounded_answer(message: str) -> Optional[str]:
+    """Extractive Wikipedia RAG answerer used when no external LLM API key responds."""
+    import re
+
+    clean_q = (message or "").strip()
+    if not clean_q:
+        return None
+
+    stop = {
+        "what", "whats", "who", "when", "where", "why", "how", "many", "much",
+        "which", "is", "are", "was", "were", "do", "does", "did", "can", "could",
+        "would", "should", "will", "the", "a", "an", "of", "in", "on", "at", "to",
+        "for", "by", "with", "from", "about", "tell", "me", "explain", "define",
+        "give", "list", "have", "has", "had", "there", "their", "this", "that",
+    }
+    raw_tokens = re.findall(r"[A-Za-z0-9]+", clean_q.lower())
+    keywords = [t for t in raw_tokens if len(t) > 2 and t not in stop]
+    if not keywords:
+        return None
+
+    # Normalize simple plural/singular for query + matching (e.g. "humans" -> "human")
+    def _stem(tok: str) -> str:
+        return tok[:-1] if len(tok) > 4 and tok.endswith("s") else tok
+
+    stems = [_stem(k) for k in keywords]
+    queries = list(dict.fromkeys([
+        " ".join(keywords),
+        " ".join(stems),
+    ]))
+    # Keep only concise queries for Wikipedia search
+    queries = [q for q in queries if q][:2]
+
+    try:
+        pipeline = ModelRegistry.get_pipeline()
+        wiki = pipeline.retriever.wiki
+        by_q = wiki.retrieve_batch(queries)
+    except Exception as exc:
+        logger.warning("chat_wikipedia_rag_failed", error=str(exc))
+        return None
+
+    q_low = clean_q.lower()
+    asks_count = any(p in q_low for p in ("how many", "number of", "count of"))
+    asks_when = q_low.startswith("when ") or "what year" in q_low
+    asks_def = any(q_low.startswith(p) for p in ("what is", "what are", "define", "explain", "why "))
+
+    num_word_re = re.compile(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|twelve|twenty|\d+)\b", re.IGNORECASE)
+    year_re = re.compile(r"\b(?:1\d{3}|20\d{2})\b")
+    def_re = re.compile(r"\b(?:is a|is an|is the|are |divided into|consists? of|characterized by|caused by|symptoms? include)\b", re.IGNORECASE)
+    fiction_re = re.compile(r"\b(?:film|movie|novel|album|song|drama|directed by|starring|western|video game)\b", re.IGNORECASE)
+
+    candidates = []
+    seen_titles = set()
+    for q in queries:
+        for item in by_q.get(q, []):
+            title = str(item.get("title", "")).strip()
+            snippet = str(item.get("snippet", "")).strip()
+            if not snippet or title in seen_titles:
+                continue
+            seen_titles.add(title)
+            if "(disambiguation)" in title.lower():
+                continue
+            lead_low = snippet[:220].lower()
+            if fiction_re.search(lead_low) and not any(w in q_low for w in ("film", "movie", "novel", "book", "song", "directed")):
+                continue
+
+            title_low = title.lower()
+            title_hits = sum(1 for st in stems if st in title_low)
+
+            for sent in re.split(r"(?<=[.!?])\s+|\n+", snippet):
+                s_clean = sent.strip()
+                if len(s_clean) < 25 or len(s_clean) > 420:
+                    continue
+                s_low = s_clean.lower()
+                kw_hits = sum(1 for st in stems if st in s_low)
+                if kw_hits == 0:
+                    continue
+                score = kw_hits * 2.0 + title_hits * 1.5
+                if asks_count and num_word_re.search(s_clean):
+                    score += 3.0
+                if asks_when and year_re.search(s_clean):
+                    score += 3.0
+                if asks_def and def_re.search(s_clean):
+                    score += 1.5
+                # Prefer core subject articles matching the query words cleanly
+                if len(keywords) >= 2 and kw_hits >= min(len(stems), 2):
+                    score += 1.5
+                candidates.append((score, title, s_clean))
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    best_score, best_title, best_sent = candidates[0]
+    if best_score < 2.5:
+        return None
+
+    chosen = [best_sent]
+    # Optionally include a complementary sentence from the same top article
+    for sc, title, sent in candidates[1:]:
+        if title == best_title and sent != best_sent and sent not in chosen and sc >= best_score * 0.75:
+            chosen.append(sent)
+            break
+
+    return " ".join(chosen)
+
+
 async def _generate_draft_answer_with_provenance(
     message: str, model_name: Optional[str]
 ) -> tuple[str, list, list, Optional[str], Optional[str]]:
@@ -264,17 +394,15 @@ async def _generate_draft_answer_with_provenance(
     from app.core.config import settings
     from app.modules.orchestrator.service import LLMOrchestrator
 
-    target_model = model_name or getattr(settings, "DEFAULT_LLM_MODEL", "gemini-2.0-flash")
+    target_model = _resolve_chat_model(model_name, settings)
     has_api_key = bool(
-        ("gemini" in target_model.lower() and getattr(settings, "GEMINI_API_KEY", ""))
-        or ("gpt" in target_model.lower() and getattr(settings, "OPENAI_API_KEY", ""))
-        or getattr(settings, "GEMINI_API_KEY", "")
+        getattr(settings, "GEMINI_API_KEY", "")
         or getattr(settings, "OPENAI_API_KEY", "")
     )
 
     if has_api_key:
         try:
-            orchestrator = LLMOrchestrator(primary_model=target_model)
+            orchestrator = LLMOrchestrator(primary_model=target_model, enable_fallback=True)
             messages = [{"role": "user", "content": message}]
 
             # 1. Generate primary response with genuine generation-time logits
@@ -302,21 +430,22 @@ async def _generate_draft_answer_with_provenance(
         except Exception as exc:
             logger.info("llm_draft_generation_with_logits_fallback", error=str(exc))
 
-    # Fallback to deterministic knowledge answers when no API keys are configured or API call fails
+    # Fallback to deterministic/Wikipedia-grounded answers when no API keys are configured or API call fails
     fallback_text = _generate_draft_answer(message, model_name)
     return fallback_text, [], [], None, None
 
 
 def _generate_draft_answer(message: str, model_name: Optional[str]) -> str:
-    """Generates initial draft answer to user question using active LLM provider with robust fallback."""
+    """Generates initial draft answer using active LLM provider, curated science facts, or Wikipedia RAG."""
     from app.core.config import settings
-    
-    # If Gemini API key is available, call real LLM for genuine open-ended generation
+
+    # If Gemini API key is available, call real LLM with a valid Gemini model slug
     if getattr(settings, "GEMINI_API_KEY", ""):
         try:
             import google.generativeai as genai
             genai.configure(api_key=settings.GEMINI_API_KEY)
-            target_model = model_name or getattr(settings, "DEFAULT_LLM_MODEL", "gemini-2.0-flash")
+            resolved = _resolve_chat_model(model_name, settings)
+            target_model = resolved if "gemini" in resolved.lower() else "gemini-2.5-flash"
             g_model = genai.GenerativeModel(target_model)
             response = g_model.generate_content(
                 message,
@@ -342,7 +471,13 @@ def _generate_draft_answer(message: str, model_name: Optional[str]) -> str:
         return "The square root of 2 is an irrational number that cannot be expressed as a ratio of integers."
     elif "karnataka" in q_lower and "capital" in q_lower:
         return "The capital of Karnataka is Bengaluru (Bangalore)."
-    return f"Regarding {message.strip()}: this statement represents a factual summary based on authoritative principles."
+
+    # Open-ended extractive Wikipedia RAG fallback (replaces static placeholder string)
+    rag_answer = _generate_wikipedia_grounded_answer(message)
+    if rag_answer:
+        return rag_answer
+
+    return f"I could not find sufficient authoritative reference evidence to answer '{message.strip()}' reliably. Please include more specific context (e.g. the subject entity) or try rephrasing the question."
 
 
 # ─── Chat Session CRUD Endpoints ─────────────────────────────────────────────
