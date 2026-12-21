@@ -838,7 +838,19 @@ async def correct_and_reverify_response(
     orig_h_score = original_analysis.overall_h_score
     orig_risk = original_analysis.risk_level
     evidence_dicts = [
-        {"id": ev.id, "title": ev.title, "snippet": ev.snippet, "score": ev.score, "source": ev.source}
+        {
+            "id": ev.id,
+            "title": ev.title,
+            "snippet": ev.snippet,
+            "score": ev.score,
+            "source": ev.source,
+            "source_url": ev.source_url,
+            "relevance_score": ev.relevance_score,
+            "entailment_prob": ev.entailment_prob,
+            "contradiction_prob": ev.contradiction_prob,
+            "neutral_prob": ev.neutral_prob,
+            "evaluation_source": ev.evaluation_source,
+        }
         for ev in original_analysis.evidence
     ]
     sentence_dicts = [

@@ -190,3 +190,63 @@ def test_three_pillar_explanation_uses_actual_weights_and_veto_note():
     exp = data["fusion_decomposition"]["explanation"]
     assert "0.45*P1" not in exp or "contradiction veto" in exp.lower()
     assert "contradiction veto" in exp.lower()
+
+
+def test_discrete_quantity_correction_repairs_heart_and_boeing_and_skips_subparts():
+    engine = HallucinationCorrectionEngine()
+    heart_ev = [
+        {
+            "title": "Wikipedia: Atrium (heart)",
+            "snippet": "The atrium is one of the two upper chambers in the heart that receives blood.",
+            "score": 0.85,
+            "relevance_score": 0.85,
+            "contradiction_prob": 0.01,
+            "evaluation_source": "neural_deberta_nli",
+        },
+        {
+            "title": "Wikipedia: Heart",
+            "snippet": "In humans, the heart is divided into four chambers: upper left and right atria and lower left and right ventricles.",
+            "score": 0.85,
+            "relevance_score": 0.85,
+            "contradiction_prob": 0.98,
+            "evaluation_source": "deterministic_quantity_spec_rule",
+        },
+    ]
+    c_heart = engine.generate_candidate(
+        query="How many chambers does the human heart have?",
+        original_response="human heart has 2 CHAMBERS",
+        retrieved_evidence=heart_ev,
+        overall_h_score=0.98,
+    )
+    assert c_heart["status"] == "candidate_generated"
+    assert c_heart["method"] == "evidence_grounded"
+    assert c_heart["corrected_text"] == "human heart has 4 CHAMBERS"
+
+    boeing_ev = [
+        {
+            "title": "Wikipedia: Boeing 737",
+            "snippet": "The twinjet retained the Boeing 707 fuselage width with only two underwing engines.",
+            "score": 0.9,
+            "relevance_score": 0.95,
+            "contradiction_prob": 0.98,
+            "evaluation_source": "deterministic_aircraft_spec_rule",
+        }
+    ]
+    c_boeing = engine.generate_candidate(
+        query="How many engines does a Boeing 737 have?",
+        original_response="The Boeing 737 has 4 engines.",
+        retrieved_evidence=boeing_ev,
+        overall_h_score=0.98,
+    )
+    assert c_boeing["status"] == "candidate_generated"
+    assert c_boeing["corrected_text"] == "The Boeing 737 has 2 engines."
+
+    # Must NOT substitute directional sub-part counts ("two upper chambers")
+    subpart_only = [heart_ev[0]]
+    c_skip = engine.generate_candidate(
+        query="How many chambers does the human heart have?",
+        original_response="human heart has 3 CHAMBERS",
+        retrieved_evidence=subpart_only,
+        overall_h_score=0.80,
+    )
+    assert c_skip["status"] == "abstained"

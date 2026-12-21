@@ -404,6 +404,134 @@ class HallucinationCorrectionEngine:
                         "confidence": 0.95,
                     }
 
+        # Factual pattern 2: Discrete-quantity / count claims (evidence-grounded repair)
+        # Reuses the same safety guards as Pillar 1 deterministic_quantity_spec_rule
+        # (excludes unit nouns, decimals/negatives, "pairs of", and directional sub-part modifiers).
+        _NUM_WORD_MAP = {
+            "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+            "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+            "twin": 2, "triple": 3, "quad": 4,
+        }
+        _UNIT_STOP_NOUNS = {
+            "main", "other", "more", "different", "various", "total", "year", "month", "day",
+            "has", "had", "have", "was", "were", "is", "are",
+            "degree", "celsius", "fahrenheit", "kelvin",
+            "meter", "metre", "kilometer", "kilometre", "centimeter", "centimetre",
+            "millimeter", "millimetre", "mile", "foot", "feet", "inch", "yard",
+            "gram", "kilogram", "milligram", "pound", "ounce", "ton", "tonne",
+            "second", "minute", "hour", "week", "percent",
+            "liter", "litre", "milliliter", "millilitre",
+            "joule", "watt", "pascal", "kilopascal", "volt", "ampere", "newton",
+        }
+        _SUBPART_MODIFIERS = {
+            "upper", "lower", "left", "right", "anterior", "posterior",
+            "inner", "outer", "first", "second", "front", "back", "side",
+        }
+        _INTERVENING_SKIP = {
+            "of", "and", "or", "nor", "each", "every", "per",
+            "in", "for", "to", "from", "with", "by", "between", "among",
+            "than", "that", "which", "who", "as", "at", "on", "into",
+            "is", "are", "was", "were", "be", "been", "being", "has", "have", "had",
+        }
+        _NUM_TOK = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|twin|triple|quad|\d+)"
+        # Rank evidence passages so direct deterministic_quantity_spec_rule contradictions come first
+        ranked_ev_dicts: List[Dict[str, Any]] = []
+        for ev in evidence_list:
+            if isinstance(ev, str):
+                ev_d = {"snippet": ev.strip(), "score": 0.8}
+            elif isinstance(ev, dict):
+                ev_d = ev
+            else:
+                ev_d = {
+                    "snippet": getattr(ev, "snippet", ""),
+                    "score": getattr(ev, "score", 0.8),
+                    "title": getattr(ev, "title", ""),
+                    "evaluation_source": getattr(ev, "evaluation_source", ""),
+                    "contradiction_prob": getattr(ev, "contradiction_prob", 0.0),
+                    "relevance_score": getattr(ev, "relevance_score", 0.0),
+                }
+            snip_t = str(ev_d.get("snippet", "")).strip()
+            if not snip_t:
+                continue
+            try:
+                sc = float(ev_d.get("score", 0.8))
+            except (TypeError, ValueError):
+                sc = 0.8
+            if sc < 0.40 or not any(kw in snip_t.lower() for kw in substantive_keywords):
+                continue
+            ranked_ev_dicts.append(ev_d)
+
+        ranked_ev_dicts.sort(
+            key=lambda d: (
+                1 if str(d.get("evaluation_source", "")) in ("deterministic_quantity_spec_rule", "deterministic_aircraft_spec_rule") else 0,
+                1 if float(d.get("contradiction_prob") or 0.0) >= 0.80 else 0,
+                float(d.get("relevance_score") or 0.0),
+                float(d.get("score") or 0.0),
+            ),
+            reverse=True,
+        )
+
+        for cm in re.finditer(rf"\b({_NUM_TOK})\s+([a-zA-Z]{{3,}})\b", original_response, re.IGNORECASE):
+            prefix = original_response[max(0, cm.start() - 8):cm.start()].lower()
+            if prefix.endswith((".", "-", "−")) or re.search(r"\bminus\s+$", prefix):
+                continue
+            c_raw_num = cm.group(1).lower()
+            c_noun = cm.group(2).lower().rstrip("s")
+            if c_noun in _UNIT_STOP_NOUNS:
+                continue
+            c_val = _NUM_WORD_MAP.get(c_raw_num, int(c_raw_num) if c_raw_num.isdigit() else None)
+            if c_val is None:
+                continue
+
+            for ev_d in ranked_ev_dicts:
+                passage = str(ev_d.get("snippet", "")).strip()
+                # Gather unambiguous whole-count matches for the same noun in this passage
+                found_vals: List[int] = []
+                for sm in re.finditer(
+                    rf"\b({_NUM_TOK})(?:\s+[a-zA-Z0-9&−-]+){{0,3}}\s+{re.escape(c_noun)}s?\b",
+                    passage,
+                    re.IGNORECASE,
+                ):
+                    s_prefix = passage[max(0, sm.start() - 8):sm.start()].lower()
+                    if s_prefix.endswith((".", "-", "−")) or re.search(r"\bminus\s+$", s_prefix):
+                        continue
+                    matched_span = sm.group(0)
+                    if re.search(r"\bpairs?\s+of\b", matched_span, re.IGNORECASE):
+                        continue
+                    inter_tokens = [t.lower() for t in re.findall(r"[a-zA-Z]+", matched_span[len(sm.group(1)):])[:-1]]
+                    if any(t in _INTERVENING_SKIP or t in _SUBPART_MODIFIERS for t in inter_tokens):
+                        continue
+                    s_raw_num = sm.group(1).lower()
+                    s_val = _NUM_WORD_MAP.get(s_raw_num, int(s_raw_num) if s_raw_num.isdigit() else None)
+                    if s_val is not None and s_val != c_val:
+                        found_vals.append(s_val)
+
+                unique_vals = set(found_vals)
+                if len(unique_vals) == 1:
+                    true_val = next(iter(unique_vals))
+                    corrected_text = (
+                        original_response[:cm.start(1)]
+                        + str(true_val)
+                        + original_response[cm.end(1):]
+                    )
+                    if corrected_text != original_response:
+                        return {
+                            "status": "candidate_generated",
+                            "state": CorrectionState.CORRECTION_GENERATED.value,
+                            "original_text": original_response,
+                            "corrected_text": corrected_text,
+                            "method": "evidence_grounded",
+                            "reason": f"Corrected discrete count from {c_val} to {true_val} {c_noun}s using verified reference evidence: '{passage[:120]}...'",
+                            "supporting_evidence": [
+                                {
+                                    "source": "Encyclopedic Reference Evidence",
+                                    "snippet": passage,
+                                    "score": 0.95,
+                                }
+                            ],
+                            "confidence": 0.95,
+                        }
+
         # Tier 2A: LLM-powered factual correction using verified ground truth
         if valid_evidence_passages:
             evidence_context = "\n".join([f"- {p[:350]}" for p in valid_evidence_passages[:3] if p])
@@ -502,9 +630,17 @@ class HallucinationCorrectionEngine:
         contradicting = []
         for ev in (retrieved_evidence or []):
             snip = ev.get("snippet", "") if isinstance(ev, dict) else getattr(ev, "snippet", "")
-            sc = ev.get("score", 0.8) if isinstance(ev, dict) else getattr(ev, "score", 0.8)
-            c_p = ev.get("contradiction_prob", 0.0) if isinstance(ev, dict) else getattr(ev, "contradiction_prob", 0.0)
-            if c_p >= 0.40 or (fe_val >= 0.50 and sc >= 0.50):
+            raw_sc = ev.get("score", 0.8) if isinstance(ev, dict) else getattr(ev, "score", 0.8)
+            try:
+                sc = float(raw_sc) if raw_sc is not None else 0.8
+            except (TypeError, ValueError):
+                sc = 0.8
+            raw_cp = ev.get("contradiction_prob", 0.0) if isinstance(ev, dict) else getattr(ev, "contradiction_prob", 0.0)
+            try:
+                c_p = float(raw_cp) if raw_cp is not None else 0.0
+            except (TypeError, ValueError):
+                c_p = 0.0
+            if c_p >= 0.40 or (fe_val >= 0.70 and sc >= 0.50):
                 contradicting.append(ev)
             elif sc >= 0.40:
                 supporting.append(ev)
