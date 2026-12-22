@@ -3,7 +3,7 @@
  * Synchronized with FastAPI Backend Production Schemas (`app.schemas.production_schemas`).
  */
 
-export type RiskLevel = 'VERIFIED' | 'NEEDS_VERIFICATION' | 'MODERATE_RISK' | 'LIKELY_HALLUCINATED' | 'INSUFFICIENT_EVIDENCE' | 'ABSTAIN';
+export type RiskLevel = 'VERIFIED' | 'NEEDS_VERIFICATION' | 'MODERATE_RISK' | 'LIKELY_HALLUCINATED' | 'INSUFFICIENT_EVIDENCE' | 'UNVERIFIABLE' | 'ABSTAIN';
 
 export type AttributionDirection = 'hallucination_risk' | 'protective' | 'neutral';
 

@@ -478,11 +478,20 @@ async def _execute_analysis(payload: AnalysisRequest, request: Request, response
 
         heatmap_items = []
         apply_overall_floor = len(annotations) == 1
-        for ann in annotations:
+        sent_risks_list = [
+            (str(s.risk_level.value) if hasattr(s.risk_level, "value") else str(s.risk_level))
+            for s in report.sentence_analyses
+        ]
+        for ann_idx, ann in enumerate(annotations):
             raw_s = float(ann["risk_score"])
             eff_s = max(raw_s, overall_h) if (apply_overall_floor and (fe_val >= 0.70 or overall_h > 0.50)) else raw_s
-            tier = "LIKELY_HALLUCINATED" if eff_s > 0.50 else ("NEEDS_VERIFICATION" if eff_s >= 0.30 else "VERIFIED")
-            color = "#EF4444" if tier == "LIKELY_HALLUCINATED" else ("#F59E0B" if tier == "NEEDS_VERIFICATION" else "#10B981")
+            s_risk_hint = sent_risks_list[ann_idx] if ann_idx < len(sent_risks_list) else risk_level_str
+            if s_risk_hint in ("INSUFFICIENT_EVIDENCE", "UNVERIFIABLE"):
+                tier = s_risk_hint
+                color = "#6B7280"
+            else:
+                tier = "LIKELY_HALLUCINATED" if eff_s > 0.50 else ("NEEDS_VERIFICATION" if eff_s >= 0.30 else "VERIFIED")
+                color = "#EF4444" if tier == "LIKELY_HALLUCINATED" else ("#F59E0B" if tier == "NEEDS_VERIFICATION" else "#10B981")
             heatmap_items.append(
                 TokenHeatmapItem(
                     token=ann["text"],
