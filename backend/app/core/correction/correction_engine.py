@@ -514,7 +514,7 @@ class HallucinationCorrectionEngine:
                         t_raw = cm_typ.group(1).lower()
                         t_val = _NUM_WORD_MAP.get(t_raw, int(t_raw) if t_raw.isdigit() else None)
                         if t_val is not None and t_val != c_val:
-                            source_label = str(ev_d.get("title") or ev_d.get("source") or "Encyclopedic Reference Evidence")
+                            source_label = str(ev_d.get("title") or ev_d.get("source") or ev_d.get("source_name") or "Encyclopedic Reference Evidence")
                             corrected_text = (
                                 original_response[:cm.start(1)]
                                 + str(t_val)
@@ -589,7 +589,7 @@ class HallucinationCorrectionEngine:
 
                 if len(unique_vals) == 1:
                     true_val = next(iter(unique_vals))
-                    source_label = str(ev_d.get("title") or ev_d.get("source") or "Encyclopedic Reference Evidence")
+                    source_label = str(ev_d.get("title") or ev_d.get("source") or ev_d.get("source_name") or "Encyclopedic Reference Evidence")
                     corrected_text = (
                         original_response[:cm.start(1)]
                         + str(true_val)
@@ -938,7 +938,11 @@ class HallucinationCorrectionEngine:
                 "method": candidate.get("method"),
                 "original_text": original_response,
                 "corrected_text": final_corrected_text,
-                "reason": "Correction successfully verified." if is_verified else "Failed independent re-verification; original text preserved.",
+                "reason": (
+                    "Correction successfully verified."
+                    if is_verified
+                    else f"Candidate {corrected_text!r} failed independent re-verification (risk={rev_risk}, H={rev_h_score:.4f}, P1 FE={p1_fe:.4f}); original text preserved."
+                ),
                 "supporting_evidence": candidate.get("supporting_evidence", []),
                 "confidence": candidate.get("confidence", 0.90) if is_verified else 0.0,
                 "explanation": explanation,
