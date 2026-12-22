@@ -426,7 +426,10 @@ def create_application() -> FastAPI:
     @app.get("/health", tags=["System"], summary="Fast liveness health check")
     @app.get("/healthz", tags=["System"], summary="System liveness check")
     async def health_check():
-        return {"status": "ok"}
+        import re as _re
+        raw_sha = os.getenv("RAILWAY_GIT_COMMIT_SHA", "").strip()
+        commit_sha = raw_sha if _re.fullmatch(r"[0-9a-fA-F]{7,40}", raw_sha) else None
+        return {"status": "ok", "commit_sha": commit_sha}
 
     @app.get("/ready", tags=["System"], summary="Deep component readiness check")
     @app.get("/readyz", tags=["System"], summary="Deep component readiness check")
