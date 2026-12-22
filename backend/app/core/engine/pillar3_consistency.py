@@ -449,6 +449,49 @@ class Pillar3ConsistencyEngine:
         sentence_consistency = round(1.0 - cf_final, 4)
         p3_duration_ms = (time.perf_counter() - t_p3_start) * 1000.0
 
+        # PR 3 optional dispersion check (default OFF): near-identical samples (e.g. Gemini 3.x without
+        # temperature control) provide insufficient sampling diversity to claim "consistent".
+        # NOTE: The 0.98 mean pairwise Jaccard threshold below is UNCALIBRATED — it is a provisional
+        # heuristic and has not been validated or tuned against a labeled multi-sample dataset.
+        from app.core.config import settings as _app_settings
+        if getattr(_app_settings, "P3_CHECK_SAMPLE_DISPERSION", False) and len(valid_samples) >= 2:
+            distinct_sims = [
+                self.jaccard_similarity(all_texts[i], all_texts[j])
+                for i in range(len(all_texts))
+                for j in range(i + 1, len(all_texts))
+            ]
+            if distinct_sims and (sum(distinct_sims) / len(distinct_sims)) >= 0.98:
+                res = Pillar3Result(
+                    sample_responses=valid_samples,
+                    pairwise_similarities=similarities,
+                    consistency_failure_score=None,
+                    semantic_agreement=None,
+                    contradiction_count=0,
+                    conflicting_claims=[],
+                    generation_comparisons=generation_comparisons,
+                    generation_count=len(valid_samples),
+                    similarity_method="lexical_alignment_plus_nli",
+                    nli_analyses=nli_analyses,
+                    contradiction_score=None,
+                    nli_available=nli_available,
+                    alignment_method="claim_aligned_nli",
+                    reasoning=(
+                        f"Pillar 3 low-evidence abstention: {len(valid_samples)} samples were near-identical "
+                        f"(mean pairwise Jaccard >= 0.98), indicating insufficient sampling dispersion to claim consistency."
+                    ),
+                    available=False,
+                    status="LOW_EVIDENCE",
+                    mode="LOW_DISPERSION_SAMPLES",
+                    paraphrase_matrix=paraphrase_matrix,
+                    sentence_consistency_score=None,
+                )
+                res.last_timings = {
+                    "start_time": t_p3_start,
+                    "end_time": time.perf_counter(),
+                    "duration_ms": round(p3_duration_ms, 2),
+                }
+                return res
+
         res = Pillar3Result(
             sample_responses=valid_samples,
             pairwise_similarities=similarities,

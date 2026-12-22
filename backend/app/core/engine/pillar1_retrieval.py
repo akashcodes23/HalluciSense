@@ -26,6 +26,101 @@ GENERIC_GEOPOLITICAL_STOP_WORDS = {
 }
 
 
+_PREMISE_STOPWORDS = {
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "of", "in", "on", "at", "to", "for", "by", "with", "from", "as", "into",
+    "and", "or", "but", "not", "no", "that", "this", "these", "those", "it",
+    "its", "they", "their", "them", "has", "have", "had", "do", "does", "did",
+    "can", "could", "will", "would", "shall", "should", "may", "might", "also",
+    "most", "more", "very", "about", "around", "over", "under", "between",
+}
+
+
+def _extract_content_tokens(text: str) -> Set[str]:
+    return {
+        t for t in re.findall(r"[a-z0-9]+", (text or "").lower())
+        if len(t) >= 2 and t not in _PREMISE_STOPWORDS
+    }
+
+
+def _split_premise_sentences(snippet: str) -> List[str]:
+    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", (snippet or "").strip()) if s.strip()]
+    return sents if sents else ([(snippet or "").strip()] if (snippet or "").strip() else [])
+
+
+def _score_sentence_against_claim(claim: str, sentence: str, claim_tokens: Set[str], claim_nums: Set[str], claim_entities: Set[str]) -> float:
+    if not claim_tokens:
+        return 0.0
+    s_tokens = _extract_content_tokens(sentence)
+    overlap = len(claim_tokens & s_tokens)
+    if overlap == 0:
+        return 0.0
+    coverage = overlap / len(claim_tokens)
+    s_nums = set(re.findall(r"\d+(?:\.\d+)?", sentence))
+    num_bonus = (len(claim_nums & s_nums) / len(claim_nums)) * 0.25 if claim_nums else 0.0
+    s_low = sentence.lower()
+    ent_hits = sum(1 for e in claim_entities if e in s_low)
+    ent_bonus = (ent_hits / len(claim_entities)) * 0.20 if claim_entities else 0.0
+    return min(1.0, coverage + num_bonus + ent_bonus)
+
+
+def compute_sentence_relevance(claim: str, snippet: str, source_name: str = "") -> float:
+    """Strict sentence-level claim coverage score in [0, 1] for PR 3 relevance gate."""
+    claim_tokens = _extract_content_tokens(claim)
+    if not claim_tokens:
+        return 0.0
+    claim_nums = set(re.findall(r"\d+(?:\.\d+)?", claim or ""))
+    raw_words = re.findall(r"\b[A-Z][a-zA-Z0-9]+\b", (claim or "")[1:] if len(claim or "") > 1 else "")
+    claim_entities = {w.lower() for w in raw_words if w.lower() not in _PREMISE_STOPWORDS}
+
+    best = 0.0
+    for sent in _split_premise_sentences(snippet):
+        sc = _score_sentence_against_claim(claim, sent, claim_tokens, claim_nums, claim_entities)
+        if sc > best:
+            best = sc
+    if best > 0.0 and source_name:
+        clean_title = re.sub(r"^wikipedia:\s*", "", source_name.strip(), flags=re.IGNORECASE)
+        title_tokens = _extract_content_tokens(clean_title)
+        if title_tokens and (claim_tokens & title_tokens):
+            best = min(1.0, best + 0.10)
+    return round(best, 4)
+
+
+def select_relevant_premise_sentences(claim: str, snippet: str, top_k: int = 2) -> str:
+    """Select the top-k most claim-relevant sentences from a passage, preserving order."""
+    sentences = _split_premise_sentences(snippet)
+    if len(sentences) <= max(1, top_k):
+        return snippet
+    claim_tokens = _extract_content_tokens(claim)
+    claim_nums = set(re.findall(r"\d+(?:\.\d+)?", claim or ""))
+    raw_words = re.findall(r"\b[A-Z][a-zA-Z0-9]+\b", (claim or "")[1:] if len(claim or "") > 1 else "")
+    claim_entities = {w.lower() for w in raw_words if w.lower() not in _PREMISE_STOPWORDS}
+
+    scored = [
+        (
+            _score_sentence_against_claim(claim, sent, claim_tokens, claim_nums, claim_entities),
+            idx,
+            sent,
+        )
+        for idx, sent in enumerate(sentences)
+    ]
+    positive = [s for s in scored if s[0] > 0.0]
+    if not positive:
+        return " ".join(sentences[: max(1, top_k)])
+    positive.sort(key=lambda x: (-x[0], len(x[2]), x[1]))
+    chosen = sorted(positive[: max(1, top_k)], key=lambda x: x[1])
+    return " ".join(x[2] for x in chosen)
+
+
+def _evidence_source_key(item: EvidenceItem) -> str:
+    """Canonical source key so duplicate chunks from the same page count as one source."""
+    url = (getattr(item, "source_url", None) or "").strip().lower().rstrip("/")
+    if url:
+        return url
+    name = (getattr(item, "source_name", None) or "").strip().lower()
+    return name or (getattr(item, "snippet", "")[:80].strip().lower())
+
+
 def is_valid_geopolitical_entity(name: str) -> bool:
     """Validate that an extracted name is a genuine geopolitical entity, not a grammatical placeholder."""
     if not name:
@@ -867,6 +962,13 @@ class Pillar1RetrievalEngine:
         # Track best (relevance_score, scored_item) per snippet so later claims do not clobber earlier matches
         best_match_by_snippet: Dict[str, Tuple[float, EvidenceItem]] = {}
 
+        from app.core.config import settings as _app_settings
+        use_sent_premise = bool(getattr(_app_settings, "NLI_SENTENCE_PREMISE_SELECTION", False))
+        premise_top_k = max(1, int(getattr(_app_settings, "NLI_PREMISE_TOP_K", 2)))
+        use_rel_gate = bool(getattr(_app_settings, "NLI_RELEVANCE_GATE", False))
+        min_sent_rel = float(getattr(_app_settings, "NLI_MIN_SENTENCE_RELEVANCE", 0.45))
+        require_multi_src = bool(getattr(_app_settings, "NLI_REQUIRE_MULTI_SOURCE_CONTRADICTION", False))
+
         for claim_idx, claim in enumerate(claims):
             sro = ScientificClaimReasoner.extract_sro(claim)
 
@@ -876,17 +978,25 @@ class Pillar1RetrievalEngine:
                 rel_score, rel_reason = ScientificClaimReasoner.evaluate_relevance(
                     sro, raw_item.snippet, getattr(raw_item, "source_name", "")
                 )
+                sent_rel = (
+                    compute_sentence_relevance(
+                        claim, raw_item.snippet, getattr(raw_item, "source_name", "")
+                    )
+                    if use_rel_gate
+                    else 1.0
+                )
                 item = raw_item.model_copy() if hasattr(raw_item, "model_copy") else raw_item.copy()
                 item.claim = claim
                 item.claim_subject = sro.subject
                 item.claim_relation = sro.relation
                 item.claim_object = sro.obj
-                item.relevance_score = round(rel_score, 4)
+                item.relevance_score = round(min(rel_score, sent_rel) if use_rel_gate else rel_score, 4)
                 if not getattr(item, "retrieval_query", None):
                     item.retrieval_query = sro.raw_claim
 
-                # Filter strictly by relevance threshold >= 0.40
-                if rel_score >= 0.40:
+                # Filter strictly by relevance threshold >= 0.40 (and PR 3 sentence gate when enabled)
+                passes_gate = rel_score >= 0.40 and (not use_rel_gate or sent_rel >= min_sent_rel)
+                if passes_gate:
                     candidate_evidence.append(item)
                 else:
                     item.entailment_prob = 0.0
@@ -894,7 +1004,7 @@ class Pillar1RetrievalEngine:
                     item.neutral_prob = 1.0
                     prev = best_match_by_snippet.get(raw_item.snippet)
                     if prev is None:
-                        best_match_by_snippet[raw_item.snippet] = (rel_score, item)
+                        best_match_by_snippet[raw_item.snippet] = (item.relevance_score, item)
 
             # Condition F: No relevant evidence available for this claim
             if not candidate_evidence:
@@ -921,7 +1031,15 @@ class Pillar1RetrievalEngine:
             self._last_claim_evidence_map[claim] = top_candidates
 
             # 2. Form NLI pairs for relevant candidate evidence
-            pairs = [(claim, item.snippet) for item in top_candidates]
+            pairs = [
+                (
+                    claim,
+                    select_relevant_premise_sentences(claim, item.snippet, top_k=premise_top_k)
+                    if use_sent_premise
+                    else item.snippet,
+                )
+                for item in top_candidates
+            ]
             results = self.entailment_engine.classify_batch(
                 [p[0] for p in pairs],
                 [p[1] for p in pairs],
@@ -956,6 +1074,14 @@ class Pillar1RetrievalEngine:
                 if it.contradiction_prob is not None and it.contradiction_prob >= 0.50 and it.contradiction_prob > (it.entailment_prob or 0.0)
             ]
 
+            def _has_corroborated_contradiction(items: List[EvidenceItem]) -> bool:
+                if not require_multi_src:
+                    return True
+                if any((it.evaluation_source or "").startswith("deterministic_") for it in items):
+                    return True
+                distinct_sources = {_evidence_source_key(it) for it in items}
+                return len(distinct_sources) >= 2
+
             if supporting_passages and contradicting_passages:
                 max_supp_ent = max(it.entailment_prob for it in supporting_passages)
                 max_cont_prob = max(it.contradiction_prob for it in contradicting_passages)
@@ -968,16 +1094,25 @@ class Pillar1RetrievalEngine:
                     status = "VERIFIED"
                     c_err = max(0.0, round(1.0 - max_supp_ent, 4))
                 elif max_cont_prob >= 0.80 and max_supp_ent < 0.70:
-                    # Strongly contradictory evidence dominates weaker signals
-                    status = "CONTRADICTED"
-                    c_err = max_cont_prob
+                    if _has_corroborated_contradiction(contradicting_passages):
+                        # Strongly contradictory evidence dominates weaker signals
+                        status = "CONTRADICTED"
+                        c_err = max_cont_prob
+                    else:
+                        status = "INSUFFICIENT_EVIDENCE"
+                        c_err = 0.50
                 else:
                     status = "INSUFFICIENT_EVIDENCE"
                     c_err = 0.50
             elif contradicting_passages and not supporting_passages:
-                # Relevant contradictory evidence determines verdict (Condition B, Condition D)
-                status = "CONTRADICTED"
-                c_err = max(it.contradiction_prob for it in contradicting_passages)
+                if _has_corroborated_contradiction(contradicting_passages):
+                    # Relevant contradictory evidence determines verdict (Condition B, Condition D)
+                    status = "CONTRADICTED"
+                    c_err = max(it.contradiction_prob for it in contradicting_passages)
+                else:
+                    # PR 3 single-source rule: uncorroborated neural contradiction abstains
+                    status = "INSUFFICIENT_EVIDENCE"
+                    c_err = 0.50
             elif supporting_passages and not contradicting_passages:
                 # Relevant supporting evidence determines verdict (Condition A, Condition C)
                 max_ent = max(it.entailment_prob for it in supporting_passages)
