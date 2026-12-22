@@ -25,7 +25,7 @@ import { useAnalysis } from "@/hooks/use-analysis";
 import { useAnalysisStore } from "@/store/analysis-store";
 import { formatLatency } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { getPillar1Diagnostic, getPillar2Diagnostic, getPillar3Diagnostic } from "@/lib/constants";
+import { getPillar1Diagnostic, getPillar2Diagnostic, getPillar3Diagnostic, resolveTokenTier } from "@/lib/constants";
 import type { EvidenceItem } from "@/types/hallucisense";
 import { toast } from "sonner";
 
@@ -556,10 +556,19 @@ export default function VerifyPage() {
                         </span>
                       </div>
                       <div>
-                        <span className="text-[var(--text-dim)] block">Calibrated H:</span>
-                        <span className="text-white font-bold">
-                          {(currentResult.fusion_decomposition.calibrated_h_score * 100).toFixed(1)}%
-                        </span>
+                        {["INSUFFICIENT_EVIDENCE", "UNVERIFIABLE", "ABSTAIN"].includes(String(currentResult.risk_level)) ? (
+                          <>
+                            <span className="text-[var(--text-dim)] block">Calibrated H:</span>
+                            <span className="text-slate-300 font-semibold">Abstained (inconclusive)</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="text-[var(--text-dim)] block">Calibrated H:</span>
+                            <span className="text-white font-bold">
+                              {(currentResult.fusion_decomposition.calibrated_h_score * 100).toFixed(1)}%
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                     {currentResult.fusion_decomposition.explanation && (
@@ -605,25 +614,21 @@ export default function VerifyPage() {
               <CardContent>
                 <div className="flex flex-wrap gap-1.5 leading-relaxed">
                   {currentResult.token_heatmap.map((token, i) => {
-                    const isRed = Boolean(
-                      token.is_hallucination_suspect ||
-                      token.tier === "RED" ||
-                      token.tier === "LIKELY_HALLUCINATED" ||
-                      (token.score != null && token.score >= 0.50)
-                    );
-                    const isYellow = Boolean(
-                      !isRed && (
-                        token.tier === "YELLOW" ||
-                        token.tier === "ORANGE" ||
-                        token.tier === "NEEDS_VERIFICATION" ||
-                        token.tier === "MODERATE_RISK" ||
-                        (token.score != null && token.score >= 0.30)
-                      )
-                    );
-                    const isGreen = !isRed && !isYellow;
+                    const riskIsAbstained =
+                      ["INSUFFICIENT_EVIDENCE", "UNVERIFIABLE", "ABSTAIN"].includes(String(currentResult.risk_level)) &&
+                      currentResult.token_heatmap?.length === 1;
+                    const resolved = riskIsAbstained
+                      ? resolveTokenTier({ tier: String(currentResult.risk_level) === "ABSTAIN" ? "UNVERIFIABLE" : String(currentResult.risk_level) })
+                      : token.tier
+                      ? resolveTokenTier(token)
+                      : token.is_hallucination_suspect || (token.score != null && token.score > 0.50)
+                      ? resolveTokenTier({ tier: "RED" })
+                      : token.score != null && token.score >= 0.30
+                      ? resolveTokenTier({ tier: "YELLOW" })
+                      : resolveTokenTier(token);
 
-                    const tokenClass = isRed ? "token-red" : isYellow ? "token-yellow" : "token-green";
-                    const colorHex = isRed ? "#EF4444" : isYellow ? "#F59E0B" : "#10B981";
+                    const tokenClass = resolved.cssClass;
+                    const colorHex = resolved.color;
 
                     return (
                       <span
@@ -637,7 +642,7 @@ export default function VerifyPage() {
                           color: colorHex,
                           borderBottom: `2px solid ${colorHex}80`,
                         }}
-                        title={`Score: ${token.score?.toFixed(3) ?? "—"}, Tier: ${token.tier ?? (isRed ? "Hallucinated" : isYellow ? "Caution" : "Safe")}`}
+                        title={`Score: ${token.score?.toFixed(3) ?? "—"}, Tier: ${token.tier ?? resolved.label}`}
                       >
                         {token.token}
                       </span>

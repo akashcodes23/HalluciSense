@@ -72,7 +72,83 @@ export const TOKEN_TIERS = {
   YELLOW: { label: "Caution", color: "#F59E0B", bg: "rgba(245, 158, 11, 0.15)" },
   ORANGE: { label: "Warning", color: "#F97316", bg: "rgba(249, 115, 22, 0.15)" },
   RED: { label: "Danger", color: "#EF4444", bg: "rgba(239, 68, 68, 0.15)" },
+  VERIFIED: { label: "Verified", color: "#10B981", bg: "rgba(16, 185, 129, 0.15)" },
+  NEEDS_VERIFICATION: { label: "Needs Verification", color: "#F59E0B", bg: "rgba(245, 158, 11, 0.15)" },
+  LIKELY_HALLUCINATED: { label: "Likely Hallucinated", color: "#EF4444", bg: "rgba(239, 68, 68, 0.15)" },
+  INSUFFICIENT_EVIDENCE: { label: "Insufficient Evidence", color: "#6B7280", bg: "rgba(107, 114, 128, 0.15)" },
+  UNVERIFIABLE: { label: "Unverifiable", color: "#6B7280", bg: "rgba(107, 114, 128, 0.15)" },
 } as const;
+
+export type TokenTierKey = keyof typeof TOKEN_TIERS;
+
+export interface TokenTierStyle {
+  key: TokenTierKey | "UNKNOWN";
+  label: string;
+  color: string;
+  bg: string;
+  cssClass: "token-green" | "token-yellow" | "token-orange" | "token-red" | "token-abstained";
+  isAbstained: boolean;
+}
+
+export const UNKNOWN_TOKEN_TIER: TokenTierStyle = {
+  key: "UNKNOWN",
+  label: "Unknown",
+  color: "#6B7280",
+  bg: "rgba(107, 114, 128, 0.15)",
+  cssClass: "token-abstained",
+  isAbstained: true,
+};
+
+export const TOKEN_TIER_LEGEND = [
+  { key: "SAFE", label: "Safe / Verified", color: "#10B981", bg: "rgba(16, 185, 129, 0.15)" },
+  { key: "CAUTION", label: "Caution / Needs Verification", color: "#F59E0B", bg: "rgba(245, 158, 11, 0.15)" },
+  { key: "WARNING", label: "Warning", color: "#F97316", bg: "rgba(249, 115, 22, 0.15)" },
+  { key: "DANGER", label: "Danger / Likely Hallucinated", color: "#EF4444", bg: "rgba(239, 68, 68, 0.15)" },
+  { key: "ABSTAINED", label: "Abstained / Unverifiable", color: "#6B7280", bg: "rgba(107, 114, 128, 0.15)" },
+] as const;
+
+const TOKEN_TIER_CSS_CLASS: Record<TokenTierKey, TokenTierStyle["cssClass"]> = {
+  GREEN: "token-green",
+  VERIFIED: "token-green",
+  YELLOW: "token-yellow",
+  NEEDS_VERIFICATION: "token-yellow",
+  ORANGE: "token-orange",
+  RED: "token-red",
+  LIKELY_HALLUCINATED: "token-red",
+  INSUFFICIENT_EVIDENCE: "token-abstained",
+  UNVERIFIABLE: "token-abstained",
+};
+
+export function resolveTokenTier(token: {
+  tier?: string | null;
+  is_hallucination_suspect?: boolean | null;
+}): TokenTierStyle {
+  const rawTier = typeof token.tier === "string" ? token.tier : "";
+  if (rawTier && Object.prototype.hasOwnProperty.call(TOKEN_TIERS, rawTier)) {
+    const key = rawTier as TokenTierKey;
+    const info = TOKEN_TIERS[key];
+    return {
+      key,
+      label: info.label,
+      color: info.color,
+      bg: info.bg,
+      cssClass: TOKEN_TIER_CSS_CLASS[key],
+      isAbstained: key === "INSUFFICIENT_EVIDENCE" || key === "UNVERIFIABLE",
+    };
+  }
+  if (!rawTier && token.is_hallucination_suspect) {
+    const info = TOKEN_TIERS.RED;
+    return {
+      key: "RED",
+      label: info.label,
+      color: info.color,
+      bg: info.bg,
+      cssClass: "token-red",
+      isAbstained: false,
+    };
+  }
+  return UNKNOWN_TOKEN_TIER;
+}
 
 export const PIPELINE_STAGES = [
   { id: "retrieval", label: "Retrieving Evidence", icon: "Search" },

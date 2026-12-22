@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
-import { TOKEN_TIERS } from "@/lib/constants";
+import { TOKEN_TIER_LEGEND, resolveTokenTier } from "@/lib/constants";
 import type { TokenHeatmapItem } from "@/types/hallucisense";
 
 interface TokenHeatmapProps {
@@ -25,8 +25,8 @@ export function TokenHeatmap({ tokens }: TokenHeatmapProps) {
     <div className="space-y-4">
       {/* Legend */}
       <div className="flex items-center gap-4 flex-wrap">
-        {Object.entries(TOKEN_TIERS).map(([tier, info]) => (
-          <div key={tier} className="flex items-center gap-1.5">
+        {TOKEN_TIER_LEGEND.map((info) => (
+          <div key={info.key} className="flex items-center gap-1.5">
             <div
               className="w-3 h-3 rounded-sm"
               style={{ backgroundColor: info.bg, border: `1px solid ${info.color}30` }}
@@ -40,10 +40,11 @@ export function TokenHeatmap({ tokens }: TokenHeatmapProps) {
       <div className="rounded-2xl border border-white/[0.06] bg-[#0b1220] p-6">
         <div className="flex flex-wrap gap-1 leading-relaxed relative">
           {tokens.map((token, i) => {
-            const tierKey = (token.tier as keyof typeof TOKEN_TIERS) || (token.is_hallucination_suspect ? "RED" : "GREEN");
-            const tier = TOKEN_TIERS[tierKey] || TOKEN_TIERS.GREEN;
+            const tier = resolveTokenTier(token);
             const isHovered = hoveredIndex === i;
-            const probPct = token.probability != null ? (token.probability * 100).toFixed(1) : (100 - ((token.score || 0) * 100)).toFixed(1);
+            const probPct = tier.isAbstained && token.probability == null
+              ? "N/A"
+              : `${(token.probability != null ? token.probability * 100 : 100 - ((token.score || 0) * 100)).toFixed(1)}%`;
 
             return (
               <span
@@ -51,6 +52,7 @@ export function TokenHeatmap({ tokens }: TokenHeatmapProps) {
                 className={cn(
                   "relative inline-block px-1 py-0.5 rounded-md cursor-pointer transition-all duration-150",
                   "text-xs font-mono",
+                  tier.cssClass,
                   isHovered && "ring-1 ring-white/30 scale-105 z-10"
                 )}
                 style={{
@@ -71,13 +73,17 @@ export function TokenHeatmap({ tokens }: TokenHeatmapProps) {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 4, scale: 0.95 }}
                       transition={{ duration: 0.12 }}
-                      className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 p-2 rounded-lg bg-[#111827] border border-white/10 shadow-xl text-left pointer-events-none z-30 min-w-[120px]"
+                      className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 p-2 rounded-lg bg-[#111827] border border-white/10 shadow-xl text-left pointer-events-none z-30 min-w-[140px]"
                     >
                       <div className="text-[10px] font-mono text-slate-400">Token</div>
                       <div className="text-xs font-mono font-bold text-white tracking-tight truncate">&quot;{token.token}&quot;</div>
                       <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                        <span>Tier:</span>
+                        <span className="font-mono" style={{ color: tier.color }}>{tier.label}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-slate-400">
                         <span>Confidence:</span>
-                        <span className="font-mono text-white">{probPct}%</span>
+                        <span className="font-mono text-white">{probPct}</span>
                       </div>
                       {token.entropy != null && (
                         <div className="flex items-center justify-between text-[10px] text-slate-400">
