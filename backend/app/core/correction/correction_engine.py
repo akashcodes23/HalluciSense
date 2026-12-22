@@ -426,6 +426,10 @@ class HallucinationCorrectionEngine:
         _SUBPART_MODIFIERS = {
             "upper", "lower", "left", "right", "anterior", "posterior",
             "inner", "outer", "first", "second", "front", "back", "side",
+            "sex", "homologous", "autosomal", "diploid", "haploid",
+            "single", "extra", "missing", "additional", "individual",
+            "separate", "copy", "copies", "set", "sets", "pair", "pairs",
+            "daughter", "sister", "maternal", "paternal", "complete", "half",
         }
         _INTERVENING_SKIP = {
             "of", "and", "or", "nor", "each", "every", "per",
@@ -434,7 +438,20 @@ class HallucinationCorrectionEngine:
             "is", "are", "was", "were", "be", "been", "being", "has", "have", "had",
         }
         _NUM_TOK = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|twin|triple|quad|\d+)"
-        # Rank evidence passages so direct deterministic_quantity_spec_rule contradictions come first
+        _TOTAL_CUES = re.compile(
+            r"\b(?:full\s+complement\s+of|total\s+of|total\s+number|normally\s+(?:have|has|carry|contain)|consists?\s+of|composed\s+of|made\s+(?:up\s+)?of|divided\s+into|organized\s+into|contains?|includes?|comprising|have|has|had|with|fields?|carries|carry|features?|possess(?:es)?|typically|usually)\b",
+            re.IGNORECASE,
+        )
+        _CONTRASTIVE_TYPICAL_RE = re.compile(
+            rf"\binstead\s+of\s+(?:the\s+)?(?:typical|usual|normal)(?:\s+(?:complement|count|number)\s+of)?\s+({_NUM_TOK})\b",
+            re.IGNORECASE,
+        )
+        _EXCEPTION_MARKERS = re.compile(
+            r"\b(?:syndrome|disorder|disease|mutation|mutant|abnormal|aneuploid\w*|trisomy|monosomy|may\s+be\s+missing|instead\s+of|except|rarely|for\s+example)\b",
+            re.IGNORECASE,
+        )
+        claim_has_exception = bool(_EXCEPTION_MARKERS.search(original_response))
+        # Rank evidence passages so deterministic rule hits and highest claim-keyword coverage come first
         ranked_ev_dicts: List[Dict[str, Any]] = []
         for ev in evidence_list:
             if isinstance(ev, str):
@@ -444,8 +461,9 @@ class HallucinationCorrectionEngine:
             else:
                 ev_d = {
                     "snippet": getattr(ev, "snippet", ""),
-                    "score": getattr(ev, "score", 0.8),
-                    "title": getattr(ev, "title", ""),
+                    "score": getattr(ev, "score", getattr(ev, "similarity_score", 0.8)),
+                    "title": getattr(ev, "title", "") or getattr(ev, "source_name", ""),
+                    "source": getattr(ev, "source", "") or getattr(ev, "source_name", ""),
                     "evaluation_source": getattr(ev, "evaluation_source", ""),
                     "contradiction_prob": getattr(ev, "contradiction_prob", 0.0),
                     "relevance_score": getattr(ev, "relevance_score", 0.0),
@@ -457,16 +475,19 @@ class HallucinationCorrectionEngine:
                 sc = float(ev_d.get("score", 0.8))
             except (TypeError, ValueError):
                 sc = 0.8
-            if sc < 0.40 or not any(kw in snip_t.lower() for kw in substantive_keywords):
+            snip_low = snip_t.lower()
+            kw_hits = sum(1 for kw in set(substantive_keywords) if kw in snip_low)
+            if sc < 0.40 or kw_hits == 0:
                 continue
-            ranked_ev_dicts.append(ev_d)
+            ranked_ev_dicts.append({**ev_d, "_kw_hits": kw_hits, "_score_num": sc})
 
         ranked_ev_dicts.sort(
             key=lambda d: (
                 1 if str(d.get("evaluation_source", "")) in ("deterministic_quantity_spec_rule", "deterministic_aircraft_spec_rule") else 0,
                 1 if float(d.get("contradiction_prob") or 0.0) >= 0.80 else 0,
+                int(d.get("_kw_hits", 0)),
                 float(d.get("relevance_score") or 0.0),
-                float(d.get("score") or 0.0),
+                float(d.get("_score_num", 0.0)),
             ),
             reverse=True,
         )
@@ -483,32 +504,92 @@ class HallucinationCorrectionEngine:
             if c_val is None:
                 continue
 
+            context_kws = {kw for kw in substantive_keywords if kw != c_noun and kw != f"{c_noun}s"}
+            # First check explicit contrastive corrections (e.g. "48 chromosomes instead of the typical 46")
             for ev_d in ranked_ev_dicts:
                 passage = str(ev_d.get("snippet", "")).strip()
-                # Gather unambiguous whole-count matches for the same noun in this passage
-                found_vals: List[int] = []
-                for sm in re.finditer(
-                    rf"\b({_NUM_TOK})(?:\s+[a-zA-Z0-9&−-]+){{0,3}}\s+{re.escape(c_noun)}s?\b",
-                    passage,
-                    re.IGNORECASE,
-                ):
-                    s_prefix = passage[max(0, sm.start() - 8):sm.start()].lower()
-                    if s_prefix.endswith((".", "-", "−")) or re.search(r"\bminus\s+$", s_prefix):
-                        continue
-                    matched_span = sm.group(0)
-                    if re.search(r"\bpairs?\s+of\b", matched_span, re.IGNORECASE):
-                        continue
-                    inter_tokens = [t.lower() for t in re.findall(r"[a-zA-Z]+", matched_span[len(sm.group(1)):])[:-1]]
-                    if any(t in _INTERVENING_SKIP or t in _SUBPART_MODIFIERS for t in inter_tokens):
-                        continue
-                    s_raw_num = sm.group(1).lower()
-                    s_val = _NUM_WORD_MAP.get(s_raw_num, int(s_raw_num) if s_raw_num.isdigit() else None)
-                    if s_val is not None and s_val != c_val:
-                        found_vals.append(s_val)
+                if re.search(rf"\b{re.escape(str(c_val))}\s+(?:[a-zA-Z0-9&−-]+\s+){{0,2}}{re.escape(c_noun)}s?\b", passage, re.IGNORECASE):
+                    cm_typ = _CONTRASTIVE_TYPICAL_RE.search(passage)
+                    if cm_typ:
+                        t_raw = cm_typ.group(1).lower()
+                        t_val = _NUM_WORD_MAP.get(t_raw, int(t_raw) if t_raw.isdigit() else None)
+                        if t_val is not None and t_val != c_val:
+                            source_label = str(ev_d.get("title") or ev_d.get("source") or "Encyclopedic Reference Evidence")
+                            corrected_text = (
+                                original_response[:cm.start(1)]
+                                + str(t_val)
+                                + original_response[cm.end(1):]
+                            )
+                            if corrected_text != original_response:
+                                return {
+                                    "status": "candidate_generated",
+                                    "state": CorrectionState.CORRECTION_GENERATED.value,
+                                    "original_text": original_response,
+                                    "corrected_text": corrected_text,
+                                    "method": "evidence_grounded",
+                                    "reason": f"Corrected discrete count from {c_val} to typical {t_val} {c_noun}s using verified reference evidence: '{passage[:120]}...'",
+                                    "supporting_evidence": [{"source": source_label, "snippet": passage, "score": 0.95}],
+                                    "confidence": 0.95,
+                                }
 
-                unique_vals = set(found_vals)
+            for ev_d in ranked_ev_dicts:
+                passage = str(ev_d.get("snippet", "")).strip()
+                # Gather unambiguous whole-count matches per sentence in this passage
+                candidates: List[tuple] = []
+                for sent in re.split(r"(?<=[.!?])\s+|\n+", passage):
+                    if not sent.strip():
+                        continue
+                    if not claim_has_exception and _EXCEPTION_MARKERS.search(sent):
+                        continue
+                    sent_low = sent.lower()
+                    sent_overlap = sum(1 for kw in context_kws if kw in sent_low)
+                    for sm in re.finditer(
+                        rf"\b({_NUM_TOK})(?:\s+[a-zA-Z0-9&−-]+){{0,3}}\s+{re.escape(c_noun)}s?\b",
+                        sent,
+                        re.IGNORECASE,
+                    ):
+                        s_prefix = sent[max(0, sm.start() - 8):sm.start()].lower()
+                        if s_prefix.endswith((".", "-", "−")) or re.search(r"\bminus\s+$", s_prefix):
+                            continue
+                        matched_span = sm.group(0)
+                        if re.search(r"\bpairs?\s+of\b", matched_span, re.IGNORECASE):
+                            continue
+                        inter_tokens = [t.lower() for t in re.findall(r"[a-zA-Z]+", matched_span[len(sm.group(1)):])[:-1]]
+                        if any(len(t) == 1 or t in _INTERVENING_SKIP or t in _SUBPART_MODIFIERS for t in inter_tokens):
+                            continue
+                        s_raw_num = sm.group(1).lower()
+                        s_val = _NUM_WORD_MAP.get(s_raw_num, int(s_raw_num) if s_raw_num.isdigit() else None)
+                        if s_val is None or s_val == c_val:
+                            continue
+                        local_before = re.split(r"[:;]", sent[max(0, sm.start() - 72):sm.start()])[-1]
+                        has_total_cue = bool(_TOTAL_CUES.search(local_before))
+                        is_det_source = str(ev_d.get("evaluation_source", "")) in ("deterministic_quantity_spec_rule", "deterministic_aircraft_spec_rule")
+                        # Require a count/possession/total cue before the number (or a deterministic spec rule hit)
+                        # so incidental clauses like "in humans two chromosomes fused" are never misread as totals.
+                        if not has_total_cue and not is_det_source:
+                            continue
+                        is_direct = len(inter_tokens) == 0
+                        candidates.append((s_val, is_direct, sent_overlap, has_total_cue))
+
+                if not candidates:
+                    continue
+                direct = [c for c in candidates if c[1]]
+                pool = direct if direct else candidates
+                unique_vals = {c[0] for c in pool}
+                if len(unique_vals) > 1:
+                    max_ov = max(c[2] for c in pool)
+                    if max_ov >= 1:
+                        top_ov_vals = {c[0] for c in pool if c[2] == max_ov}
+                        if len(top_ov_vals) == 1:
+                            unique_vals = top_ov_vals
+                if len(unique_vals) > 1:
+                    cue_vals = {c[0] for c in pool if c[3]}
+                    if len(cue_vals) == 1:
+                        unique_vals = cue_vals
+
                 if len(unique_vals) == 1:
                     true_val = next(iter(unique_vals))
+                    source_label = str(ev_d.get("title") or ev_d.get("source") or "Encyclopedic Reference Evidence")
                     corrected_text = (
                         original_response[:cm.start(1)]
                         + str(true_val)
@@ -524,7 +605,7 @@ class HallucinationCorrectionEngine:
                             "reason": f"Corrected discrete count from {c_val} to {true_val} {c_noun}s using verified reference evidence: '{passage[:120]}...'",
                             "supporting_evidence": [
                                 {
-                                    "source": "Encyclopedic Reference Evidence",
+                                    "source": source_label,
                                     "snippet": passage,
                                     "score": 0.95,
                                 }
@@ -534,14 +615,40 @@ class HallucinationCorrectionEngine:
 
         # Tier 2A: LLM-powered factual correction using verified ground truth
         if valid_evidence_passages:
-            evidence_context = "\n".join([f"- {p[:350]}" for p in valid_evidence_passages[:3] if p])
+            from app.core.engine.pillar1_retrieval import select_relevant_premise_sentences
+
+            ranked_for_llm: List[tuple] = []
+            for ev in evidence_list:
+                if isinstance(ev, str):
+                    snip_l, sc_l, src_l = ev.strip(), 0.8, "Verified Reference Grounding"
+                elif isinstance(ev, dict):
+                    snip_l = str(ev.get("snippet", "")).strip()
+                    try:
+                        sc_l = float(ev.get("score", 0.8))
+                    except (TypeError, ValueError):
+                        sc_l = 0.8
+                    src_l = str(ev.get("title") or ev.get("source") or "Verified Reference Grounding")
+                else:
+                    snip_l = str(getattr(ev, "snippet", "")).strip()
+                    try:
+                        sc_l = float(getattr(ev, "score", getattr(ev, "similarity_score", 0.8)))
+                    except (TypeError, ValueError):
+                        sc_l = 0.8
+                    src_l = str(getattr(ev, "title", "") or getattr(ev, "source_name", "") or "Verified Reference Grounding")
+                if snip_l and sc_l >= 0.40:
+                    kw_hits = sum(1 for kw in set(substantive_keywords) if kw in snip_l.lower())
+                    if kw_hits > 0:
+                        focused = select_relevant_premise_sentences(original_response, snip_l, top_k=4)[:1200]
+                        ranked_for_llm.append((kw_hits, sc_l, src_l, snip_l, focused))
+            ranked_for_llm.sort(key=lambda t: (t[0], t[1]), reverse=True)
+            evidence_context = "\n".join([f"- {t[4]}" for t in ranked_for_llm[:3] if t[4]])
             try:
                 from app.core.config import settings
                 import google.generativeai as genai
 
                 if getattr(settings, "GEMINI_API_KEY", None):
                     genai.configure(api_key=settings.GEMINI_API_KEY)
-                    model_name = getattr(settings, "DEFAULT_LLM_MODEL", "gemini-2.0-flash")
+                    model_name = getattr(settings, "DEFAULT_LLM_MODEL", "gemini-3.8-flash")
                     model = genai.GenerativeModel(model_name)
                     user_q_part = f'User Question / Context: "{query}"\n' if query else ''
                     ev_part = f'Verified Reference Evidence:\n{evidence_context}\n\n' if evidence_context else ''
@@ -558,11 +665,12 @@ class HallucinationCorrectionEngine:
                         "- Output ONLY the single corrected factual sentence.\n"
                         "- Do NOT include conversational framing, markdown headers, quotes, or preambles like 'Correction:'."
                     )
-                    resp = model.generate_content(correction_prompt, request_options={"timeout": 3.0})
+                    resp = model.generate_content(correction_prompt, request_options={"timeout": 12.0})
                     if resp and resp.text and resp.text.strip():
                         cand_text = resp.text.strip().strip('"*`')
                         if cand_text and cand_text.lower() != original_response.lower() and len(cand_text) > 10:
-                            top_snip = valid_evidence_passages[0]
+                            top_src = ranked_for_llm[0][2] if ranked_for_llm else "Verified Reference Grounding"
+                            top_snip = ranked_for_llm[0][3] if ranked_for_llm else valid_evidence_passages[0]
                             return {
                                 "status": "candidate_generated",
                                 "state": CorrectionState.CORRECTION_GENERATED.value,
@@ -572,7 +680,7 @@ class HallucinationCorrectionEngine:
                                 "reason": "Factual correction generated and grounded in verified reference facts.",
                                 "supporting_evidence": [
                                     {
-                                        "source": "Verified Reference Grounding",
+                                        "source": top_src,
                                         "snippet": top_snip,
                                         "score": 0.95,
                                     }
@@ -889,13 +997,35 @@ class HallucinationCorrectionEngine:
 
         evidence_dicts = []
         for e in evidence_items:
-            snippet = getattr(e, "snippet", "") if not isinstance(e, dict) else e.get("snippet", "")
-            raw_score = getattr(e, "score", 0.8) if not isinstance(e, dict) else e.get("score", 0.8)
+            if isinstance(e, dict):
+                snippet = e.get("snippet", "")
+                raw_score = e.get("score", e.get("similarity_score", 0.8))
+                title = e.get("title") or e.get("source_name") or e.get("source") or ""
+                source = e.get("source") or e.get("source_name") or ""
+                eval_src = e.get("evaluation_source", "")
+                cont_p = e.get("contradiction_prob", 0.0)
+                rel_sc = e.get("relevance_score", 0.0)
+            else:
+                snippet = getattr(e, "snippet", "")
+                raw_score = getattr(e, "score", getattr(e, "similarity_score", 0.8))
+                title = getattr(e, "title", "") or getattr(e, "source_name", "")
+                source = getattr(e, "source", "") or getattr(e, "source_name", "")
+                eval_src = getattr(e, "evaluation_source", "")
+                cont_p = getattr(e, "contradiction_prob", 0.0)
+                rel_sc = getattr(e, "relevance_score", 0.0)
             try:
                 score = float(raw_score)
             except (TypeError, ValueError):
                 score = 0.8
-            evidence_dicts.append({"snippet": str(snippet), "score": score})
+            evidence_dicts.append({
+                "snippet": str(snippet),
+                "score": score,
+                "title": str(title),
+                "source": str(source),
+                "evaluation_source": str(eval_src or ""),
+                "contradiction_prob": cont_p,
+                "relevance_score": rel_sc,
+            })
 
         # Rule: If original is verified, do not correct
         if h_score <= 0.35:
