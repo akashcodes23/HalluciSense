@@ -22,7 +22,13 @@ from .types import (
     Pillar3Result,
 )
 
+from .epistemic import EpistemicModality
 from .pillar1_retrieval import Pillar1RetrievalEngine
+
+_NON_VERIFIABLE_MODALITIES = {EpistemicModality.PREDICTION}
+_OPINION_MODALITY = getattr(EpistemicModality, "OPINION", None)
+if _OPINION_MODALITY is not None:
+    _NON_VERIFIABLE_MODALITIES.add(_OPINION_MODALITY)
 from .pillar2_confidence import Pillar2ConfidenceEngine
 from .pillar3_consistency import Pillar3ConsistencyEngine
 from .fusion import FusionEngine
@@ -783,6 +789,10 @@ Respond STRICTLY in JSON using this schema:
                     [EvidenceItem(**e.model_dump()) for e in evidence_items],
                 )
                 statuses = getattr(self.p1_engine, "last_claim_statuses", [])
+                sent_modality = self.p1_engine.temporal_engine.analyze_claim(target_sent).modality
+                if sent_modality in _NON_VERIFIABLE_MODALITIES:
+                    n_claims = len(statuses) or len(getattr(sent_p1, "claims", []) or []) or 1
+                    statuses = ["INSUFFICIENT_EVIDENCE"] * n_claims
                 if statuses:
                     all_sent_p1_statuses.extend(statuses)
                 elif sent_p1.factual_error_score is not None:
@@ -980,6 +990,11 @@ Respond STRICTLY in JSON using this schema:
         raw_fusion_score = float(overall_h_score)
         decision_override_reason = None
         p1_statuses = all_sent_p1_statuses if all_sent_p1_statuses else getattr(self.p1_engine, "last_claim_statuses", [])
+        if not all_sent_p1_statuses:
+            doc_modality = self.p1_engine.temporal_engine.analyze_claim(p1_eval_text).modality
+            if doc_modality in _NON_VERIFIABLE_MODALITIES:
+                n_claims = len(p1_statuses) or len(getattr(p1_global, "claims", []) or []) or 1
+                p1_statuses = ["INSUFFICIENT_EVIDENCE"] * n_claims
         p1_fe = float(p1_global.factual_error_score or 0.0) if p1_global else 0.0
         p3_cf = float(p3_global.consistency_failure_score or 0.0) if p3_global and p3_global.available else 0.0
         p1_has_evidence = bool(evidence_items and p1_global and getattr(p1_global, "available", True) and p1_global.factual_error_score is not None)
@@ -1249,6 +1264,7 @@ Respond STRICTLY in JSON using this schema:
 
             overall_h_score=overall_h_score,
             overall_risk_level=overall_risk,
+            claim_statuses=list(p1_statuses),
 
             sentence_analyses=sentence_analyses,
             token_analyses=token_analyses,

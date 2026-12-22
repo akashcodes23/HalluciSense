@@ -1190,11 +1190,17 @@ class Pillar1RetrievalEngine:
             }:
                 fe_score = 0.0
 
+        non_verifiable_modalities = {EpistemicModality.PREDICTION}
+        _opinion_mod = getattr(EpistemicModality, "OPINION", None)
+        if _opinion_mod is not None:
+            non_verifiable_modalities.add(_opinion_mod)
+        is_non_verifiable = temp_res.modality in non_verifiable_modalities
+
         # Per-claim symbolic checks against each claim's own relevant evidence
         # Running per-claim avoids cross-claim number collisions in multi-claim texts
         claim_map = getattr(self, "_last_claim_evidence_map", {})
         claim_analyses = getattr(self, "last_claim_analyses", [])
-        if claim_analyses:
+        if claim_analyses and not is_non_verifiable:
             updated_scores = False
             for idx, claim in enumerate(claims):
                 rel_for_claim = [
@@ -1252,29 +1258,39 @@ class Pillar1RetrievalEngine:
 
         # Check deterministic symbolic arithmetic & unit claims
         sym_reasoning = None
-        arith_res = evaluate_arithmetic_claim(text)
-        if not arith_res and query:
-            arith_res = evaluate_arithmetic_claim(f"{query} = {text}")
-        if arith_res and arith_res.get("verified"):
-            if arith_res.get("is_consistent") is True:
-                fe_score = 0.0
-                sym_reasoning = f"Symbolic Arithmetic Verified: {arith_res.get('explanation')}"
-                self.last_claim_statuses = ["VERIFIED" for _ in claims]
-            elif arith_res.get("is_consistent") is False:
-                fe_score = 1.0
-                sym_reasoning = f"Symbolic Arithmetic Contradiction: {arith_res.get('explanation')}"
-                self.last_claim_statuses = ["CONTRADICTED" for _ in claims]
+        if is_non_verifiable:
+            # Predictions (and opinions if detected) cannot be contradicted/verified by
+            # tangential NLI or symbolic hits; reset claim statuses so downstream fusion
+            # abstains rather than emitting LIKELY_HALLUCINATED.
+            fe_score = 0.0
+            self.last_claim_statuses = ["INSUFFICIENT_EVIDENCE" for _ in claims]
+            for ca in claim_analyses:
+                ca["status"] = "INSUFFICIENT_EVIDENCE"
+                ca["error_score"] = 0.0
+        else:
+            arith_res = evaluate_arithmetic_claim(text)
+            if not arith_res and query:
+                arith_res = evaluate_arithmetic_claim(f"{query} = {text}")
+            if arith_res and arith_res.get("verified"):
+                if arith_res.get("is_consistent") is True:
+                    fe_score = 0.0
+                    sym_reasoning = f"Symbolic Arithmetic Verified: {arith_res.get('explanation')}"
+                    self.last_claim_statuses = ["VERIFIED" for _ in claims]
+                elif arith_res.get("is_consistent") is False:
+                    fe_score = 1.0
+                    sym_reasoning = f"Symbolic Arithmetic Contradiction: {arith_res.get('explanation')}"
+                    self.last_claim_statuses = ["CONTRADICTED" for _ in claims]
 
-        unit_res = evaluate_unit_claim(text)
-        if unit_res and unit_res.get("verified"):
-            if unit_res.get("is_consistent") is True:
-                fe_score = 0.0
-                sym_reasoning = f"Symbolic Unit Verified: {unit_res.get('explanation')}"
-                self.last_claim_statuses = ["VERIFIED" for _ in claims]
-            elif unit_res.get("is_consistent") is False:
-                fe_score = 1.0
-                sym_reasoning = f"Symbolic Unit Contradiction: {unit_res.get('explanation')}"
-                self.last_claim_statuses = ["CONTRADICTED" for _ in claims]
+            unit_res = evaluate_unit_claim(text)
+            if unit_res and unit_res.get("verified"):
+                if unit_res.get("is_consistent") is True:
+                    fe_score = 0.0
+                    sym_reasoning = f"Symbolic Unit Verified: {unit_res.get('explanation')}"
+                    self.last_claim_statuses = ["VERIFIED" for _ in claims]
+                elif unit_res.get("is_consistent") is False:
+                    fe_score = 1.0
+                    sym_reasoning = f"Symbolic Unit Contradiction: {unit_res.get('explanation')}"
+                    self.last_claim_statuses = ["CONTRADICTED" for _ in claims]
 
         if not claims:
             reasoning = "No discrete factual claims identified."
