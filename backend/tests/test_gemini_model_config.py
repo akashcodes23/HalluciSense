@@ -13,16 +13,17 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.core.config import DEPRECATED_LLM_MODELS, settings
+from app.core.config import DEPRECATED_LLM_MODELS, Settings, settings
 from app.main import create_application
 from app.modules.providers.gemini import GeminiProvider
 
 
 def test_default_llm_model_is_not_deprecated_and_supported_by_gemini_provider():
-    assert settings.DEFAULT_LLM_MODEL != "gemini-3.6-flash"
-    assert settings.DEFAULT_LLM_MODEL not in DEPRECATED_LLM_MODELS
-    provider = GeminiProvider(model_slug=settings.DEFAULT_LLM_MODEL)
-    assert provider.model_slug == settings.DEFAULT_LLM_MODEL
+    default_settings = Settings(_env_file=None)
+    assert default_settings.DEFAULT_LLM_MODEL != "gemini-3.6-flash"
+    assert default_settings.DEFAULT_LLM_MODEL not in DEPRECATED_LLM_MODELS
+    provider = GeminiProvider(model_slug=default_settings.DEFAULT_LLM_MODEL)
+    assert provider.model_slug == default_settings.DEFAULT_LLM_MODEL
 
 
 def test_startup_warns_when_deprecated_llm_model_is_configured(monkeypatch):

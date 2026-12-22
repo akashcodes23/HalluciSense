@@ -229,6 +229,17 @@ class Settings(BaseSettings):
     ENABLE_REQUEST_CACHE: bool = True
     HALLUCISENSE_ENABLE_RERANKER: bool = False
 
+    # ── PR 3 Experimental NLI Hardening Flags (DEFAULT OFF) ──────────────────
+    # Thresholds selected on separate dev split (backend/tests/fixtures/pr3_dev_claims.json).
+    NLI_SENTENCE_PREMISE_SELECTION: bool = False
+    NLI_PREMISE_TOP_K: int = 3
+    NLI_RELEVANCE_GATE: bool = False
+    NLI_MIN_SENTENCE_RELEVANCE: float = 0.50
+    NLI_REQUIRE_MULTI_SOURCE_CONTRADICTION: bool = False
+    # Uncalibrated heuristic: mean pairwise Jaccard >= 0.98 in pillar3_consistency.py
+    # has NOT been validated against a labeled multi-sample dataset (see PR 3).
+    P3_CHECK_SAMPLE_DISPERSION: bool = False
+
     @property
     def is_production(self) -> bool:
         return (os.getenv("ENVIRONMENT") or self.APP_ENV or "").lower() == "production"
