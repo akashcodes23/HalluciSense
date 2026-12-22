@@ -76,6 +76,17 @@ UNIT_MAP: Dict[str, str] = {
     "l": "liter", "litre": "liter", "liters": "liter", "litres": "liter",
     "ml": "milliliter", "millilitre": "milliliter", "milliliters": "milliliter", "millilitres": "milliliter",
     "bp": "base_pairs", "base pairs": "base_pairs", "kb": "kilobase", "kilobases": "kilobase", "mb": "megabase",
+    "%": "percent", "percent": "percent", "percentage": "percent",
+}
+
+_DIMENSIONLESS_NOUN_STOPWORDS = {
+    "of", "in", "on", "at", "to", "for", "by", "with", "from", "as", "into",
+    "and", "or", "but", "nor", "the", "a", "an", "is", "are", "was", "were",
+    "be", "been", "being", "that", "this", "these", "those", "which", "who",
+    "than", "then", "if", "when", "where", "while", "per", "each", "every",
+    "more", "less", "most", "about", "around", "over", "under", "between",
+    "have", "has", "had", "do", "does", "did", "can", "could", "will", "would",
+    "also", "only", "total", "average", "approximate", "approximately", "such",
 }
 
 # Metric scale factors relative to base
@@ -100,6 +111,7 @@ class ExtractedQuantity:
     unit: Optional[str] = None
     canonical_unit: Optional[str] = None
     scaled_value: Optional[float] = None
+    noun: Optional[str] = None
 
 
 class NumericUnitChecker:
@@ -168,7 +180,7 @@ class NumericUnitChecker:
                 pass
 
         # 3. Standard decimal / integer (with optional thousands commas or leading 'minus') with trailing unit or standalone
-        std_pattern = r"(?<!\w)(?:(minus)\s+)?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([a-zA-Z°μ/·\^²³⁻¹\s]{1,30})?"
+        std_pattern = r"(?<!\w)(?:(minus)\s+)?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(%|[a-zA-Z°μ/·\^²³⁻¹\s]{1,30})?"
         for match in re.finditer(std_pattern, text, flags=re.IGNORECASE):
             neg_word = match.group(1)
             val_str = match.group(2).replace(",", "")
@@ -186,6 +198,7 @@ class NumericUnitChecker:
                 # Avoid parsing decade expressions like "1940s" as seconds
                 if unit == "s" and re.match(r"^(?:1\d|20)\d0s\b", match.group(0).strip()):
                     unit = None
+                noun = None if unit is not None else self._extract_noun(raw_unit_str)
                 quantities.append(
                     ExtractedQuantity(
                         raw_text=match.group(0).strip(),
@@ -193,6 +206,7 @@ class NumericUnitChecker:
                         exponent=int(math.log10(abs(val))) if abs(val) >= 1.0 else 0,
                         unit=unit,
                         canonical_unit=UNIT_MAP.get(unit.lower(), unit.lower()) if unit else None,
+                        noun=noun,
                     )
                 )
             except Exception:
@@ -200,14 +214,33 @@ class NumericUnitChecker:
 
         return quantities
 
+    @staticmethod
+    def _extract_noun(text: str) -> Optional[str]:
+        """Extract the leading referent noun for a dimensionless quantity (e.g. 'chromosomes' -> 'chromosome')."""
+        if not text:
+            return None
+        m = re.match(r"^\s*([a-zA-Z]{3,})\b", text)
+        if not m:
+            return None
+        word = m.group(1).lower()
+        if word in _DIMENSIONLESS_NOUN_STOPWORDS:
+            return None
+        if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+            word = word[:-1]
+        return word
+
     def _find_unit(self, text: str) -> Optional[str]:
         """Match potential unit string against UNIT_MAP with a word boundary."""
         if not text:
             return None
         text_clean = text.split(",")[0].split(".")[0].strip().lower()
+        if text_clean.startswith("%"):
+            return "%"
         # Check longest matching tokens first; require non-letter boundary so
         # e.g. "miles" does not match "m" (meter) and "was" does not match "w" (watt).
         for key in sorted(UNIT_MAP.keys(), key=len, reverse=True):
+            if key == "%":
+                continue
             if re.match(rf"^{re.escape(key)}(?![a-zA-Z])", text_clean):
                 return key
         return None
@@ -296,6 +329,12 @@ class NumericUnitChecker:
                     cq_is_year = 1000.0 <= cq.value <= 2100.0 and float(cq.value).is_integer()
                     eq_is_year = 1000.0 <= eq.value <= 2100.0 and float(eq.value).is_integer()
                     if eq_is_year and not cq_is_year:
+                        continue
+                    # Avoid colliding unrelated counted nouns (e.g. '46 chromosomes' vs '18 incisors',
+                    # '23 pairs', or bare title/percentage numbers like 'Chromosome 9' / '4.0 and 4.5%').
+                    if cq.noun and (eq.noun is None or cq.noun != eq.noun):
+                        continue
+                    if cq.noun is None and eq.noun is not None:
                         continue
                     if abs(cq.value - eq.value) < 1e-5:
                         cq_matched = True

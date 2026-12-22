@@ -499,7 +499,11 @@ class ScientificClaimReasoner:
             "each", "every", "many", "much", "is", "are", "was", "were", "has", "had", "have",
             "in", "on", "at", "to", "for", "with", "by", "from", "of", "currently", "asserts",
             "about", "claim", "claims", "unsupported", "ancient", "emperor", "kingdom", "ruled",
-            "but", "and", "or", "so", "yet", "nor", "although", "though", "however", "while", "whereas"
+            "but", "and", "or", "so", "yet", "nor", "although", "though", "however", "while", "whereas",
+            "normally", "usually", "typically", "generally", "often", "always", "sometimes",
+            "common", "commonly", "most", "more", "less", "very", "people", "person",
+            "known", "called", "found", "made", "used", "contains", "contain", "include", "includes",
+            "number", "total",
         }
 
         # Check for named proper nouns in claim (e.g. "Zandor", "Valoria", "Arkonians", "Gliese", "Mars")

@@ -413,6 +413,21 @@ def has_conflicting_designated_entity(claim: str, snippet: str, source_name: str
     is erroneously evaluated as contradicting a claim about a distinct entity (e.g., Apollo 11).
     """
     clean_claim = re.sub(r"^(?:the\s+)", "", claim.strip(), flags=re.IGNORECASE)
+    claim_low = claim.lower()
+
+    # Mirror-image guard: if the claim refers to a plural general class (e.g. "chromosomes")
+    # without naming a specific numbered instance, reject single-instance pages like "Chromosome 9".
+    for t in (source_name, snippet[:120]):
+        clean_t = re.sub(r"^(?:wikipedia:\s*|the\s+)", "", t.strip(), flags=re.IGNORECASE)
+        m_inst = re.match(r"^([A-Za-z]+)\s+(\d+|[IVXLCDM]+)\b", clean_t)
+        if m_inst:
+            e_base = m_inst.group(1).lower()
+            if e_base not in NON_ENTITY_BASES:
+                if re.search(rf"\b{re.escape(e_base)}(?:s|es)\b", claim_low) and not re.search(
+                    rf"\b{re.escape(e_base)}\s+(?:\d+|[ivxlcdm]+)\b", claim_low
+                ):
+                    return True
+
     m_claim = re.match(r"^([A-Za-z]+(?:\s+[A-Za-z]+)?)\s+(\d+|[IVXLCDM]+)\b", clean_claim)
     if not m_claim:
         m_claim_all = re.findall(r"\b([A-Za-z]+(?:\s+[A-Za-z]+)?)\s+(\d+|[IVXLCDM]+)\b", claim)
@@ -900,6 +915,20 @@ class Pillar1RetrievalEngine:
             c_noun = m.group(2).lower().rstrip("s")
             c_val = num_word_map.get(c_raw_num, int(c_raw_num) if c_raw_num.isdigit() else None)
             if c_val is not None and c_noun not in STOP_NOUNS:
+                # Explicit contrastive normal-value pattern (e.g. "have 48 chromosomes instead of the typical 46")
+                # provides direct contradiction for the abnormal count and support for the typical count.
+                contrastive_m = re.search(
+                    rf"\b(\d+)\s+(?:[a-zA-Z0-9&−-]+\s+){{0,2}}{re.escape(c_noun)}s?\b.{{0,30}}\binstead\s+of\s+(?:the\s+)?(?:typical|usual|normal)(?:\s+(?:complement|count|number)\s+of)?\s+(\d+)\b",
+                    item.snippet,
+                    re.IGNORECASE,
+                )
+                if contrastive_m:
+                    abn_val = int(contrastive_m.group(1))
+                    typ_val = int(contrastive_m.group(2))
+                    if c_val == abn_val and abn_val != typ_val:
+                        return 0.0, 0.98, 0.02, "deterministic_quantity_spec_rule"
+                    if c_val == typ_val:
+                        return 0.98, 0.0, 0.02, "deterministic_quantity_spec_rule"
                 snip_engine_match = re.search(
                     rf"\b(one|two|three|four|five|six|seven|eight|nine|ten|twin|triple|quad|\d+)(?:[- ]engine(?:d|s)?|(?:\s+[a-zA-Z0-9&−-]+){{0,8}}\s+{re.escape(c_noun)}s?)\b",
                     item.snippet,
@@ -913,12 +942,33 @@ class Pillar1RetrievalEngine:
                     matched_text = snip_engine_match.group(0)
                     if re.search(r"\bpairs?\s+of\b", matched_text, re.IGNORECASE):
                         continue
-                    # Skip partitive / conjunctive / clause spans between number and noun
-                    # (e.g. "one of the sister chromatids of each chromosome",
-                    #  "one maternal and one paternal chromosome").
+                    # Skip partitive / conjunctive / clause spans and sub-part/type modifiers
+                    # (e.g. "one of the sister chromatids", "two acrocentric chromosomes", "one sex chromosome").
                     if not re.search(r"[- ]engine(?:d|s)?$", matched_text, re.IGNORECASE):
                         intervening = re.findall(r"[a-zA-Z]+", matched_text[len(snip_engine_match.group(1)):])[:-1]
-                        if any(tok.lower() in INTERVENING_STOPWORDS for tok in intervening):
+                        if any(
+                            len(tok) == 1
+                            or tok.lower() in INTERVENING_STOPWORDS
+                            or tok.lower() in {
+                                "upper", "lower", "left", "right", "anterior", "posterior",
+                                "inner", "outer", "first", "second", "front", "back", "side",
+                                "sex", "homologous", "acrocentric", "autosomal", "diploid",
+                                "haploid", "single", "extra", "missing", "additional",
+                                "daughter", "sister", "maternal", "paternal", "copy", "copies",
+                                "set", "sets", "pair", "pairs",
+                            }
+                            for tok in intervening
+                        ):
+                            continue
+                    # Do not let a disorder/anomaly/translocation sentence deterministically
+                    # contradict a normal/general count claim.
+                    _exc_re = re.compile(
+                        r"\b(?:syndrome|translocation|disorder|anomaly|aneuploid\w*|trisomy|monosomy|mutation|mutant|abnormal)\b",
+                        re.IGNORECASE,
+                    )
+                    if not _exc_re.search(claim):
+                        s_ctx = item.snippet[max(0, snip_engine_match.start() - 100): snip_engine_match.end() + 60]
+                        if _exc_re.search(s_ctx) or _exc_re.search(getattr(item, "source_name", "") or ""):
                             continue
                     s_raw_num = snip_engine_match.group(1).lower()
                     s_val = num_word_map.get(s_raw_num, int(s_raw_num) if s_raw_num.isdigit() else None)
@@ -1212,13 +1262,18 @@ class Pillar1RetrievalEngine:
                     and (getattr(e, "entailment_prob", None) or 0.0) >= 0.90
                     for e in rel_for_claim
                 )
+                has_strong_neural_support = any(
+                    (getattr(e, "entailment_prob", None) or 0.0) >= 0.85
+                    and (getattr(e, "contradiction_prob", None) or 0.0) < 0.20
+                    for e in rel_for_claim
+                )
 
                 num_status, num_penalty, _ = self.numeric_checker.check_consistency(claim, ev_combined)
                 if num_status in (NumericUnitStatus.NUMERIC_CONFLICT, NumericUnitStatus.SCALE_CONFLICT, NumericUnitStatus.UNIT_CONFLICT):
                     # Do not let a heuristic dimensionless number mismatch (0.75/0.88)
-                    # overwrite a deterministic rule match verified directly against evidence.
+                    # overwrite deterministic or strong neural entailment verified against evidence.
                     is_dimensionless_heuristic = num_penalty in (0.75, 0.88)
-                    if not (has_deterministic_support and is_dimensionless_heuristic):
+                    if not ((has_deterministic_support or has_strong_neural_support) and is_dimensionless_heuristic):
                         max_penalty = max(max_penalty, num_penalty)
 
                 # Run polarity/negation per snippet to avoid cross-snippet false reversals
